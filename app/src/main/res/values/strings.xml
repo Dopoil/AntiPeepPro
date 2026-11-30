@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">防偷窥隐私保护 Pro</string>
+    <string name="xposed_description">OriginOS 6/7 防偷窥隐私保护增强模块：支持原生 AON 硬件与无 AON 直板机 2D 人脸自适应桥接，完整适配悬浮通知、悬浮来电、vivo 浏览器与多人脸双检防护。</string>
+</resources>

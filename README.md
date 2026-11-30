@@ -1,0 +1,131 @@
+# 防偷窥隐私保护 Pro (AntiPeepPro)
+
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+[![LSPosed API](https://img.shields.io/badge/libxposed-API%20101%20%2F%20102-brightgreen.svg)](https://github.com/libxposed/api)
+[![OriginOS](https://img.shields.io/badge/OriginOS-6%20%2F%207-orange.svg)](#兼容性说明)
+[![Package](https://img.shields.io/badge/Package-io.github.dopoil.antipeeppro-informational.svg)](#)
+
+面向 **vivo / iQOO OriginOS 6 & OriginOS 7** 的防偷窥隐私保护增强 LSPosed 模块。
+
+本模块在获得原作者 **酷安@小芳数码** 授权后，由 **酷安@Aharon（[@dopoil](https://github.com/dopoil)）** 基于公开规范从零重构：完整补齐 OriginOS 6 适配、修复 AON 回调与生命周期缺陷、实现原生硬件 AON 与直板机 2D 人脸自适应桥接，并新增 **近远双人脸防偷窥双检**、**悬浮通知分应用黑白名单** 与 **120Hz 丝滑 Material 3 控制面板**。
+
+---
+
+## 核心特性
+
+- **三项系统级防偷窥完整解锁与实时开关**
+  - **悬浮通知防偷窥**：非机主注视屏幕时隐藏通知正文详情，机主正视后平滑解锁。
+  - **悬浮来电防偷窥**：隐藏悬浮来电横幅中的联系人姓名与号码。
+  - **vivo 浏览器防偷窥**：接入浏览器原厂防偷窥机制，保护书签、历史记录、搜索建议与「我的视频」（零全局 View Hook）。
+- **原生 AON 硬件与 2D 人脸自适应桥接**
+  - **自动识别（默认）**：探测到真实原生 AON 硬件 HAL（`vendor.vivo.hardware.aon.IAonSensor`，如部分 V 系折叠屏）时自动直通原生低功耗硬件；无 AON 硬件的大多数直板机自动启用统一 2D 人脸桥接引擎。
+  - 支持在「策略」页按需切换 **自动识别 / 强制 2D / 仅原生** 三种模式。
+- **多人脸防偷窥（2D 桥接 ISP + 视觉双检）**
+  - 专为无原生 AON 硬件的直板机设计：2D 人脸确认机主后，分时以全视野 4:3 高清流（如 `1280×960`）结合硬件 ISP 人脸计数 + 高分辨率双帧视觉复核（含暗部提亮 Gamma LUT）+ ISP/视觉错位融合，准确捕捉「近处机主 + 远处旁人」同框偷窥并零宽限期立即隐藏。
+  - 相机正被视频通话、拍照等前台应用占用时自动安全回退单人模式，绝不抢占相机。
+  - 原生硬件 AON 机型在自动/原生模式下由硬件直接完成低功耗多人脸防护，无需重复开启本项。
+- **悬浮通知分应用过滤（白名单 / 黑名单）**
+  - 支持按需只对微信、QQ、短信、银行等敏感应用启用防偷窥，大幅降低无效前摄唤醒与功耗。
+- **现代架构与高帧率 Material 3 控制面板**
+  - 基于 `libxposed` API 101 / 102 与 `RemotePreferences`，所有开关与参数即时同步、零系统全局设置污染。
+  - 多客户端会话复用单路前摄、息屏/锁屏立即停止、失败阶梯退避、人脸锁定安全退出、支持 vivo 应用分身（User 999）。
+  - Keep-Alive GPU 分层切换 + 全异步 IO + R8 精简发布，包体约 2.1 MB，高刷屏切换零掉帧。
+
+---
+
+## 兼容性说明
+
+| 系统 / 设备形态 | 支持状态 | 说明 |
+| :--- | :---: | :--- |
+| **OriginOS 6 · 无 AON 硬件直板机** | 已实机验证 | 悬浮通知、悬浮来电、vivo 浏览器、系统隐私入口均实测正常 |
+| **OriginOS 6 / 7 · 具备原生 AON 硬件机型**（如部分 V 系折叠屏） | 架构直通适配 | 默认「自动识别」下自动探测并直通原生 `IAonSensor` 硬件（待更多机型实测反馈） |
+| **OriginOS 7 · 无 AON 硬件直板机** | 协议兼容 | 复用统一 `AonService` / `AonManager` 桥接协议（待实测反馈） |
+| **LSPosed 框架** | 必需 API 101+ | 需使用支持 `libxposed` API 101 / 102 与 `RemotePreferences` 的现代 LSPosed（如 LSPosed 1.9.3+ / 2.x） |
+
+> **前置条件**：请先在系统设置中录入至少一张系统 **2D 面部数据**。
+
+---
+
+## 安装与使用
+
+1. 下载并安装最新 Release APK（包名 `io.github.dopoil.antipeeppro`）。
+2. 打开 **LSPosed 管理器 → 模块 → 防偷窥隐私保护 Pro**，启用模块并确认勾选以下 **7 个作用域**：
+   - `系统框架 (system)`
+   - `系统界面 (com.android.systemui)`
+   - `电话 / 来电界面 (com.android.incallui)`
+   - `设置 (com.android.settings)`
+   - `安全中心 (com.vivo.safecenter)`
+   - `i 管家 (com.iqoo.secure)`
+   - `vivo 浏览器 (com.vivo.browser)`
+3. **软重启一次**设备，使 `system_server` 注册 `vivo_aon_service` 并加载统一桥接引擎。
+4. 进入系统 **设置 → 隐私 → 智能隐私保护 → 防偷窥隐私保护**，开启你需要的系统开关（悬浮通知、悬浮来电、浏览器记录）。
+5. 打开 **防偷窥隐私保护 Pro** 应用，在「概览」和「策略」页按需调整开关、分应用白名单、多人脸防偷窥与调优预设即可实时生效。
+
+---
+
+## 功耗说明与省电建议
+
+本模块**不会**在后台持续常开前置摄像头：待机、日常刷应用、息屏期间前摄完全关闭（0% 占空比），仅在**悬浮通知/来电横幅显示期间**或**停留于 vivo 浏览器受保护页面**时按需唤醒。
+
+- **强烈推荐开启悬浮通知「白名单」**：仅勾选微信、QQ、短信、银行等真正敏感的应用，可减少 70% 以上无效唤醒。
+- **合理选择桥接预设**：在「策略」页切换至 **省电舒缓**（复检间隔 `1000 ms`），或将「在场复检间隔」拉高至 `1500~2000 ms`，长时间浏览 vivo 浏览器隐私页也能显著降低前摄占空比与发热。
+- **按需开关多人脸防偷窥**：独处时关闭即可走轻量单人 2D 校验；在地铁、办公室等易被偷窥场合开启即可获得远近双人脸防护。
+
+---
+
+## 自行构建与签名发布
+
+### 本地编译
+
+```bash
+# 克隆仓库
+git clone https://github.com/dopoil/AntiPeepPro.git
+cd AntiPeepPro
+
+# 运行单元测试
+./gradlew testDebugUnitTest
+
+# 构建 Release APK（未配置 keystore.properties 时自动回退 debug 签名便于测试）
+./gradlew assembleRelease
+```
+
+### 配置正式发布签名
+
+1. 复制 `keystore.properties.example` 为 `keystore.properties`（已在 `.gitignore` 中排除，切勿提交到 Git）。
+2. 使用 `keytool` 生成正式密钥库并填入 `keystore.properties`：
+   ```bash
+   keytool -genkeypair -v -keystore release.jks -alias antipeeppro -keyalg RSA -keysize 2048 -validity 10000
+   ```
+3. 如使用 GitHub Actions 自动发布，请在仓库 **Settings → Secrets and variables → Actions** 配置：
+   - `KEYSTORE_BASE64`（`base64 -w 0 release.jks` 的输出）
+   - `KEYSTORE_PASSWORD`
+   - `KEY_ALIAS`
+   - `KEY_PASSWORD`
+   推送 `v1.0.0` 格式 Tag 即可自动测试、构建签名 APK 并发布 GitHub Release。
+
+---
+
+## 模块结构概览
+
+```text
+AntiPeepPro/
+├── app/
+│   └── src/main/
+│       ├── java/io/github/dopoil/antipeeppro/
+│       │   ├── config/          # 配置模型、RemotePreferences 解析、7 作用域注册表
+│       │   ├── ui/              # Material 3 120Hz Keep-Alive 控制面板（概览/策略/诊断）
+│       │   └── xposed/
+│       │       ├── aon/         # 统一 AON 桥接状态机、2D FaceManager 封装、Phase 4 v2 多人脸双检
+│       │       └── hooks/       # 7 个作用域的精准 Hook 实现与原生 AON HAL 探测
+│       └── resources/META-INF/xposed/   # libxposed 现代元数据（API 101/102）
+├── hidden-api-stub/             # compileOnly 隐藏 API 存根（零字节打入 APK）
+└── docs/                        # LSPosed 官方仓库提交套件与发布文案
+```
+
+---
+
+## 致谢与授权声明
+
+- **原模块作者**：**酷安@小芳数码** —— 诚挚感谢原作者分享的原始模块创意与实现思路，**本项目已获得原作者授权**。
+- **重构与维护**：**酷安@Aharon**（GitHub [@dopoil](https://github.com/dopoil)）。
+- **开源协议**：本项目基于 **GNU General Public License v3.0 (GPL-3.0)** 协议开源，完整条款请参见 [LICENSE](LICENSE)。
