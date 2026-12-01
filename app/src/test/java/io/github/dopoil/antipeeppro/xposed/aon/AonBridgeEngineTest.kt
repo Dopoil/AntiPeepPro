@@ -1,5 +1,6 @@
 package io.github.dopoil.antipeeppro.xposed.aon
 
+import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
 import io.github.dopoil.antipeeppro.config.ConfigSnapshot
@@ -680,5 +681,67 @@ class AonBridgeEngineTest {
         for (i in 1..255) {
             assertTrue("LUT must be monotonic at $i", lut[i] >= lut[i - 1])
         }
+    }
+
+    @Test
+    fun packageListCsv_roundTripsCleanlyAndHandlesEdgeCases() {
+        assertEquals("", AntiPeepConfig.encodePackageListCsv(emptyList()))
+        assertEquals(emptySet<String>(), AntiPeepConfig.parsePackageListCsv(""))
+        assertEquals(emptySet<String>(), AntiPeepConfig.parsePackageListCsv(null))
+
+        val encoded = AntiPeepConfig.encodePackageListCsv(
+            listOf(" com.tencent.mm ", "com.ss.android.lark", "", "com.tencent.mm")
+        )
+        assertEquals("com.ss.android.lark\ncom.tencent.mm", encoded)
+        assertEquals(
+            setOf("com.ss.android.lark", "com.tencent.mm"),
+            AntiPeepConfig.parsePackageListCsv(encoded),
+        )
+        // Also tolerates comma-delimited lists
+        assertEquals(
+            setOf("com.tencent.mm", "com.tencent.mobileqq"),
+            AntiPeepConfig.parsePackageListCsv("com.tencent.mm, com.tencent.mobileqq"),
+        )
+    }
+
+    @Test
+    fun configFromPrefs_readsCsvAndIsolatesCorruptLegacyStringSet() {
+        val backing = mutableMapOf<String, Any?>(
+            AntiPeepConfig.KEY_APP_FILTER_MODE to AppFilterMode.ONLY_SELECTED.wireValue,
+            AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV to "com.tencent.mm\ncom.ss.android.lark",
+            AntiPeepConfig.KEY_FILTERED_PACKAGES_LEGACY to "corrupt_non_set_value",
+        )
+        val fakePrefs = object : android.content.SharedPreferences {
+            override fun getAll(): MutableMap<String, *> = backing
+            override fun getString(key: String?, defValue: String?): String? =
+                (backing[key] as? String) ?: defValue
+            @Suppress("UNCHECKED_CAST")
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? {
+                val raw = backing[key] ?: return defValues
+                return raw as MutableSet<String> // intentionally throws ClassCastException if corrupt
+            }
+            override fun getInt(key: String?, defValue: Int): Int = (backing[key] as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = (backing[key] as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = (backing[key] as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean = (backing[key] as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = backing.containsKey(key)
+            override fun edit(): android.content.SharedPreferences.Editor = throw UnsupportedOperationException()
+            override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        }
+
+        // Case 1: CSV key present -> reads exact whitelist
+        val snapCsv = AntiPeepConfig.from(fakePrefs)
+        assertEquals(AppFilterMode.ONLY_SELECTED, snapCsv.appFilterMode)
+        assertEquals(setOf("com.tencent.mm", "com.ss.android.lark"), snapCsv.filteredPackages)
+        assertTrue(snapCsv.shouldProtectHeadsUpPackage("com.tencent.mm"))
+        assertFalse(snapCsv.shouldProtectHeadsUpPackage("com.android.mms"))
+
+        // Case 2: CSV absent AND legacy StringSet throws ClassCastException -> MUST preserve ONLY_SELECTED!
+        backing.remove(AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV)
+        val snapCorruptLegacy = AntiPeepConfig.from(fakePrefs)
+        assertEquals(AppFilterMode.ONLY_SELECTED, snapCorruptLegacy.appFilterMode)
+        assertTrue(snapCorruptLegacy.filteredPackages.isEmpty())
+        assertFalse(snapCorruptLegacy.shouldProtectHeadsUpPackage("com.android.mms"))
     }
 }

@@ -257,17 +257,29 @@ object XposedServiceManager {
     }
 
     fun updateAppFilterMode(mode: AppFilterMode) {
+        val currentPkgs = _state.value.config.filteredPackages
         updateOptimisticAndPersist(
             transform = { it.copy(appFilterMode = mode) },
-            persist = { putString(AntiPeepConfig.KEY_APP_FILTER_MODE, mode.wireValue) },
+            persist = {
+                putString(AntiPeepConfig.KEY_APP_FILTER_MODE, mode.wireValue)
+                putString(
+                    AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV,
+                    AntiPeepConfig.encodePackageListCsv(currentPkgs),
+                )
+                remove(AntiPeepConfig.KEY_FILTERED_PACKAGES_LEGACY)
+            },
         )
     }
 
     fun updateFilteredPackages(packages: Set<String>) {
         val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val encoded = AntiPeepConfig.encodePackageListCsv(cleaned)
         updateOptimisticAndPersist(
             transform = { it.copy(filteredPackages = cleaned) },
-            persist = { putStringSet(AntiPeepConfig.KEY_FILTERED_PACKAGES, cleaned) },
+            persist = {
+                putString(AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV, encoded)
+                remove(AntiPeepConfig.KEY_FILTERED_PACKAGES_LEGACY)
+            },
         )
     }
 
@@ -313,7 +325,8 @@ object XposedServiceManager {
                 putInt(AntiPeepConfig.KEY_HIDE_GRACE_MS, AntiPeepConfig.DEFAULT_HIDE_GRACE_MS)
                 putInt(AntiPeepConfig.KEY_INITIAL_TIMEOUT_MS, AntiPeepConfig.DEFAULT_INITIAL_TIMEOUT_MS)
                 putString(AntiPeepConfig.KEY_APP_FILTER_MODE, AppFilterMode.ALL.wireValue)
-                putStringSet(AntiPeepConfig.KEY_FILTERED_PACKAGES, emptySet())
+                putString(AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV, "")
+                remove(AntiPeepConfig.KEY_FILTERED_PACKAGES_LEGACY)
                 putBoolean(AntiPeepConfig.KEY_MULTI_FACE_ENABLED, AntiPeepConfig.DEFAULT_MULTI_FACE_ENABLED)
                 putBoolean(AntiPeepConfig.KEY_DEBUG_LOG, AntiPeepConfig.DEFAULT_DEBUG_LOG)
             },
@@ -373,7 +386,10 @@ object XposedServiceManager {
         }
         ioScope.launch {
             runCatching {
-                prefs.edit().apply(persist).apply()
+                val ok = prefs.edit().apply(persist).commit()
+                if (!ok) {
+                    error("RemotePreferences.commit() 返回 false")
+                }
             }.onFailure { tr ->
                 _state.update {
                     it.copy(

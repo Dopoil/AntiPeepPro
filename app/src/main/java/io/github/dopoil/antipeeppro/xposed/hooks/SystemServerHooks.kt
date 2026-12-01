@@ -339,7 +339,7 @@ object SystemServerHooks : ScopeHookHandler {
             val created = AonBridgeEngine(
                 backend = backend,
                 scheduler = scheduler,
-                configProvider = { RemoteConfigClient.current },
+                configProvider = { RemoteConfigClient.currentFresh() },
                 multiFaceProbe = multiFaceProbe,
             )
             RemoteConfigClient.addListener { updated ->

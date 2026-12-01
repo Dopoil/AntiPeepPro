@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 data class InstalledAppItem(
     val packageName: String,
@@ -22,6 +23,31 @@ data class InstalledAppItem(
 object AppListRepository {
     @Volatile
     private var cachedApps: List<InstalledAppItem>? = null
+
+    private val labelCache = ConcurrentHashMap<String, String>()
+
+    fun getCachedLabel(packageName: String): String? = labelCache[packageName]
+
+    suspend fun resolveAppLabels(
+        context: Context,
+        packages: Set<String>,
+    ): Map<String, String> {
+        if (packages.isEmpty()) return emptyMap()
+        val missing = packages.filter { !labelCache.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                val pm = context.packageManager
+                for (pkg in missing) {
+                    val label = runCatching {
+                        val ai = pm.getApplicationInfo(pkg, 0)
+                        pm.getApplicationLabel(ai)?.toString()?.takeIf { it.isNotBlank() }
+                    }.getOrNull() ?: pkg
+                    labelCache[pkg] = label
+                }
+            }
+        }
+        return packages.associateWith { labelCache[it] ?: it }
+    }
 
     suspend fun getLaunchableApps(
         context: Context,
@@ -48,6 +74,7 @@ object AppListRepository {
                 val label = runCatching { ri.loadLabel(pm)?.toString() }.getOrNull()
                     ?.takeIf { it.isNotBlank() }
                     ?: pkg
+                labelCache[pkg] = label
                 val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
                 val icon = runCatching {
                     drawableToImageBitmap(ri.loadIcon(pm), sizePx = 84)

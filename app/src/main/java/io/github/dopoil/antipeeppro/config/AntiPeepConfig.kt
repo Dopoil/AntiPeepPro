@@ -65,7 +65,16 @@ object AntiPeepConfig {
     const val KEY_HIDE_GRACE_MS = "hide_grace_ms"
     const val KEY_INITIAL_TIMEOUT_MS = "initial_timeout_ms"
     const val KEY_APP_FILTER_MODE = "app_filter_mode"
-    const val KEY_FILTERED_PACKAGES = "filtered_packages"
+
+    /**
+     * Plain-string newline-delimited package list to avoid libxposed RemotePreferences
+     * Bundle.putSerializable(Set) issues with Kotlin EmptySet / SingletonSet across Binder IPC.
+     */
+    const val KEY_FILTERED_PACKAGES_CSV = "filtered_packages_csv"
+
+    /** Legacy StringSet key retained only for seamless one-way migration read from v1.0.0. */
+    const val KEY_FILTERED_PACKAGES_LEGACY = "filtered_packages"
+
     const val KEY_MULTI_FACE_ENABLED = "multi_face_enabled"
     const val KEY_DEBUG_LOG = "debug_log"
 
@@ -85,41 +94,75 @@ object AntiPeepConfig {
     val HIDE_GRACE_RANGE = 500..3000
     val INITIAL_TIMEOUT_RANGE = 1000..5000
 
+    fun encodePackageListCsv(packages: Collection<String>): String {
+        return packages
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .sorted()
+            .joinToString("\n")
+    }
+
+    fun parsePackageListCsv(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return raw
+            .split('\n', ',')
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+    }
+
     fun from(prefs: SharedPreferences?): ConfigSnapshot {
         if (prefs == null) return ConfigSnapshot()
-        return runCatching {
-            val recheck = prefs.getInt(KEY_RECHECK_INTERVAL_MS, DEFAULT_RECHECK_INTERVAL_MS)
-                .coerceIn(RECHECK_RANGE.first, RECHECK_RANGE.last)
-            val backoffMax = prefs.getInt(KEY_BACKOFF_MAX_MS, DEFAULT_BACKOFF_MAX_MS)
-                .coerceIn(BACKOFF_MAX_RANGE.first, BACKOFF_MAX_RANGE.last)
-            val hideGrace = prefs.getInt(KEY_HIDE_GRACE_MS, DEFAULT_HIDE_GRACE_MS)
-                .coerceIn(HIDE_GRACE_RANGE.first, HIDE_GRACE_RANGE.last)
-            val initialTimeout = prefs.getInt(KEY_INITIAL_TIMEOUT_MS, DEFAULT_INITIAL_TIMEOUT_MS)
-                .coerceIn(INITIAL_TIMEOUT_RANGE.first, INITIAL_TIMEOUT_RANGE.last)
-            val rawPackages = prefs.getStringSet(KEY_FILTERED_PACKAGES, emptySet())
-                ?.filter { it.isNotBlank() }
-                ?.toSet()
-                ?: emptySet()
 
-            ConfigSnapshot(
-                masterEnabled = prefs.getBoolean(KEY_MASTER_ENABLED, DEFAULT_MASTER_ENABLED),
-                backendMode = AonBackendMode.fromWire(
-                    prefs.getString(KEY_BACKEND_MODE, AonBackendMode.AUTO.wireValue)
-                ),
-                headsUpEnabled = prefs.getBoolean(KEY_HEADS_UP_ENABLED, DEFAULT_HEADS_UP_ENABLED),
-                headsCallEnabled = prefs.getBoolean(KEY_HEADS_CALL_ENABLED, DEFAULT_HEADS_CALL_ENABLED),
-                browserEnabled = prefs.getBoolean(KEY_BROWSER_ENABLED, DEFAULT_BROWSER_ENABLED),
-                recheckIntervalMs = recheck,
-                backoffMaxMs = maxOf(backoffMax, recheck),
-                hideGraceMs = hideGrace,
-                initialTimeoutMs = initialTimeout,
-                appFilterMode = AppFilterMode.fromWire(
-                    prefs.getString(KEY_APP_FILTER_MODE, AppFilterMode.ALL.wireValue)
-                ),
-                filteredPackages = rawPackages,
-                multiFaceEnabled = prefs.getBoolean(KEY_MULTI_FACE_ENABLED, DEFAULT_MULTI_FACE_ENABLED),
-                debugLog = prefs.getBoolean(KEY_DEBUG_LOG, DEFAULT_DEBUG_LOG),
-            )
-        }.getOrDefault(ConfigSnapshot())
+        // Isolate each key read so a single malformed preference can never wipe out other settings.
+        fun safeBool(key: String, default: Boolean): Boolean =
+            runCatching { prefs.getBoolean(key, default) }.getOrDefault(default)
+
+        fun safeInt(key: String, default: Int, range: IntRange): Int =
+            runCatching { prefs.getInt(key, default) }.getOrDefault(default).coerceIn(range.first, range.last)
+
+        fun safeString(key: String, default: String): String =
+            runCatching { prefs.getString(key, default) ?: default }.getOrDefault(default)
+
+        val recheck = safeInt(KEY_RECHECK_INTERVAL_MS, DEFAULT_RECHECK_INTERVAL_MS, RECHECK_RANGE)
+        val backoffMax = maxOf(
+            safeInt(KEY_BACKOFF_MAX_MS, DEFAULT_BACKOFF_MAX_MS, BACKOFF_MAX_RANGE),
+            recheck,
+        )
+        val hideGrace = safeInt(KEY_HIDE_GRACE_MS, DEFAULT_HIDE_GRACE_MS, HIDE_GRACE_RANGE)
+        val initialTimeout = safeInt(KEY_INITIAL_TIMEOUT_MS, DEFAULT_INITIAL_TIMEOUT_MS, INITIAL_TIMEOUT_RANGE)
+
+        val filteredPackages: Set<String> = runCatching {
+            val hasCsv = runCatching { prefs.contains(KEY_FILTERED_PACKAGES_CSV) }.getOrDefault(false)
+            if (hasCsv) {
+                parsePackageListCsv(prefs.getString(KEY_FILTERED_PACKAGES_CSV, ""))
+            } else {
+                // Backward-compatible migration read for v1.0.0 StringSet entries
+                prefs.getStringSet(KEY_FILTERED_PACKAGES_LEGACY, null)
+                    ?.asSequence()
+                    ?.mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+                    ?.toSet()
+                    ?: emptySet()
+            }
+        }.getOrDefault(emptySet())
+
+        return ConfigSnapshot(
+            masterEnabled = safeBool(KEY_MASTER_ENABLED, DEFAULT_MASTER_ENABLED),
+            backendMode = AonBackendMode.fromWire(safeString(KEY_BACKEND_MODE, AonBackendMode.AUTO.wireValue)),
+            headsUpEnabled = safeBool(KEY_HEADS_UP_ENABLED, DEFAULT_HEADS_UP_ENABLED),
+            headsCallEnabled = safeBool(KEY_HEADS_CALL_ENABLED, DEFAULT_HEADS_CALL_ENABLED),
+            browserEnabled = safeBool(KEY_BROWSER_ENABLED, DEFAULT_BROWSER_ENABLED),
+            recheckIntervalMs = recheck,
+            backoffMaxMs = backoffMax,
+            hideGraceMs = hideGrace,
+            initialTimeoutMs = initialTimeout,
+            appFilterMode = AppFilterMode.fromWire(safeString(KEY_APP_FILTER_MODE, AppFilterMode.ALL.wireValue)),
+            filteredPackages = filteredPackages,
+            multiFaceEnabled = safeBool(KEY_MULTI_FACE_ENABLED, DEFAULT_MULTI_FACE_ENABLED),
+            debugLog = safeBool(KEY_DEBUG_LOG, DEFAULT_DEBUG_LOG),
+        )
     }
 }

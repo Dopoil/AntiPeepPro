@@ -37,16 +37,20 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
+import io.github.dopoil.antipeeppro.ui.AppListRepository
 import io.github.dopoil.antipeeppro.ui.ServiceUiState
 import io.github.dopoil.antipeeppro.ui.TuningPreset
 import io.github.dopoil.antipeeppro.ui.XposedServiceManager
@@ -62,10 +66,20 @@ fun StrategyTab(
     uiState: ServiceUiState,
     listState: LazyListState = rememberLazyListState(),
 ) {
+    val context = LocalContext.current
     val cfg = uiState.config
     val diag = uiState.diagnostics
     val editable = uiState.canEditRemotePrefs
     var showAppPicker by remember { mutableStateOf(false) }
+    var appLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+
+    LaunchedEffect(cfg.filteredPackages) {
+        if (cfg.filteredPackages.isNotEmpty()) {
+            appLabels = AppListRepository.resolveAppLabels(context, cfg.filteredPackages)
+        } else {
+            appLabels = emptyMap()
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -213,22 +227,38 @@ fun StrategyTab(
                 AnimatedVisibility(visible = cfg.appFilterMode != AppFilterMode.ALL) {
                     Column(modifier = Modifier.padding(top = 12.dp)) {
                         if (cfg.filteredPackages.isNotEmpty()) {
-                            val preview = cfg.filteredPackages.sorted().take(6)
+                            val preview = remember(cfg.filteredPackages, appLabels) {
+                                cfg.filteredPackages
+                                    .map { pkg ->
+                                        val label = appLabels[pkg]
+                                            ?: AppListRepository.getCachedLabel(pkg)
+                                            ?: pkg
+                                        pkg to label
+                                    }
+                                    .sortedBy { it.second.lowercase() }
+                                    .take(8)
+                            }
                             FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                preview.forEach { pkg ->
+                                preview.forEach { (pkg, displayLabel) ->
                                     InputChip(
                                         selected = true,
                                         enabled = editable,
                                         onClick = { XposedServiceManager.toggleFilteredPackage(pkg) },
-                                        label = { Text(pkg.substringAfterLast('.'), maxLines = 1) },
+                                        label = {
+                                            Text(
+                                                text = displayLabel,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         trailingIcon = {
                                             Icon(
                                                 imageVector = Icons.Rounded.Close,
-                                                contentDescription = "移除 $pkg",
+                                                contentDescription = "移除 $displayLabel",
                                                 modifier = Modifier.size(16.dp),
                                             )
                                         },

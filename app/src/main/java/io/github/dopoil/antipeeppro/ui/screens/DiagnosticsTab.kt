@@ -315,17 +315,24 @@ fun DiagnosticsTab(
         item(key = "about") {
             SectionCard(
                 title = "关于防偷窥隐私保护 Pro",
-                subtitle = "开源免费 · 面向 OriginOS 6 / 7 的防偷窥增强重构版",
+                subtitle = "开源免费 · 面向 OriginOS 6 / 7 深度重构",
                 icon = Icons.Rounded.Info,
             ) {
                 DiagnosticRow("版本号", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 DiagnosticRow("模块包名", BuildConfig.APPLICATION_ID)
-                DiagnosticRow("修改与重构", "酷安 @Aharon (GitHub @dopoil)")
-                DiagnosticRow("原模块作者", "酷安 @小芳数码（已获授权）")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                DiagnosticRow("重构维护", "酷安 @Aharon")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                DiagnosticRow("GitHub", "@Dopoil")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                DiagnosticRow("原模块作者", "酷安 @小芳数码 · 已授权")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 DiagnosticRow("开源协议", "GNU GPL v3.0")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 DiagnosticRow("框架规范", "libxposed API 101 / 102")
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -333,10 +340,10 @@ fun DiagnosticsTab(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = "特别鸣谢原作者 酷安@小芳数码 分享的原始模块创意与思路。本模块已获得原作者授权，由 酷安@Aharon 基于公开规范从零重构并完善 OriginOS 6 适配、自适应 AON/2D 桥接、多人脸双检与 Material 3 控制台，遵循 GPL-3.0 协议开源。",
+                        text = "特别鸣谢原作者 酷安@小芳数码 分享的原始模块创意与思路。本模块已获得原作者授权，由 酷安@Aharon 基于公开规范从零重构，完善 OriginOS 6 适配、自适应 AON/2D 桥接、多人脸双检与 Material 3 控制台，遵循 GPL-3.0 协议开源。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                     )
                 }
 
@@ -361,7 +368,10 @@ fun DiagnosticsTab(
                         modifier = Modifier.size(17.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("访问 GitHub 开源仓库 · dopoil/AntiPeepPro")
+                    Text(
+                        text = "访问 GitHub 开源仓库",
+                        maxLines = 1,
+                    )
                 }
             }
         }
