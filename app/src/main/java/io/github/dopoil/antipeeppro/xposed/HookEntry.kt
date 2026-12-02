@@ -15,6 +15,9 @@ import io.github.libxposed.api.XposedModuleInterface
 
 class HookEntry : XposedModule() {
 
+    @Volatile
+    private var processName: String = ""
+
     private val scopeHandlers: Map<TargetScope, ScopeHookHandler> = mapOf(
         TargetScope.SYSTEM_UI to SystemUiHooks,
         TargetScope.INCALL_UI to InCallUiHooks,
@@ -25,6 +28,7 @@ class HookEntry : XposedModule() {
     )
 
     override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        processName = param.processName
         ModuleLog.attach(this)
         val remoteBound = RemoteConfigClient.bind(this)
         ModuleLog.i(
@@ -44,7 +48,22 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
-        if (!param.isFirstPackage) return
+        if (!RemoteConfigClient.bound) {
+            RemoteConfigClient.rebindIfNeeded(this)
+        }
+        if (!param.isFirstPackage) {
+            if (processName == TargetScope.SYSTEM_UI.packageName ||
+                param.packageName == "com.vivo.systemuiplugin"
+            ) {
+                SystemUiHooks.installSupplemental(
+                    this,
+                    param.packageName,
+                    param.classLoader,
+                    HookRegistry(this),
+                )
+            }
+            return
+        }
         val scope = TargetScope.fromPackageName(param.packageName) ?: return
         val handler = scopeHandlers[scope] ?: return
         val report = handler.install(this, param.classLoader, HookRegistry(this))

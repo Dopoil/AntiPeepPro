@@ -11,6 +11,7 @@ import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
 import io.github.dopoil.antipeeppro.config.ConfigSnapshot
+import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import io.github.dopoil.antipeeppro.config.TargetScope
 import io.github.libxposed.service.HookedTarget
 import io.github.libxposed.service.XposedService
@@ -55,7 +56,7 @@ enum class TuningPreset(
     val hideGraceMs: Int,
     val initialTimeoutMs: Int,
 ) {
-    FAST("疾速响应", 350, 700, 900, 2000),
+    FAST("疾速响应", 300, 600, 700, 1600),
     BALANCED("均衡推荐", 600, 1000, 1200, 2500),
     BATTERY("省电舒缓", 1000, 1800, 1600, 3000),
 }
@@ -112,7 +113,7 @@ data class ServiceUiState(
                 "前摄 ISP 硬件人脸检测: ${if (diag.frontCameraFaceDetectSupported) "支持 (maxFaceCount=${diag.frontCameraMaxFaceCount})" else "不支持"}"
             )
             appendLine("后端模式: ${cfg.backendMode.wireValue} (${diag.effectiveBackendLabel(cfg.backendMode)})")
-            appendLine("多人脸防偷窥 (2D 桥接双检): ${cfg.multiFaceEnabled}")
+            appendLine("多人脸防偷窥 (ISP + YuNet AI): enabled=${cfg.multiFaceEnabled}, strategy=${cfg.multiFaceStrategy.wireValue}")
             appendLine("模块开关: master=${cfg.masterEnabled}, headsUp=${cfg.headsUpEnabled}, headsCall=${cfg.headsCallEnabled}, browser=${cfg.browserEnabled}")
             appendLine("应用过滤: mode=${cfg.appFilterMode.wireValue}, count=${cfg.filteredPackages.size}")
             appendLine("桥接参数: recheck=${cfg.recheckIntervalMs}ms, backoffMax=${cfg.backoffMaxMs}ms, hideGrace=${cfg.hideGraceMs}ms, initTimeout=${cfg.initialTimeoutMs}ms")
@@ -256,6 +257,13 @@ object XposedServiceManager {
         )
     }
 
+    fun updateMultiFaceStrategy(strategy: MultiFaceStrategy) {
+        updateOptimisticAndPersist(
+            transform = { it.copy(multiFaceStrategy = strategy) },
+            persist = { putString(AntiPeepConfig.KEY_MULTI_FACE_STRATEGY, strategy.wireValue) },
+        )
+    }
+
     fun updateAppFilterMode(mode: AppFilterMode) {
         val currentPkgs = _state.value.config.filteredPackages
         updateOptimisticAndPersist(
@@ -328,6 +336,7 @@ object XposedServiceManager {
                 putString(AntiPeepConfig.KEY_FILTERED_PACKAGES_CSV, "")
                 remove(AntiPeepConfig.KEY_FILTERED_PACKAGES_LEGACY)
                 putBoolean(AntiPeepConfig.KEY_MULTI_FACE_ENABLED, AntiPeepConfig.DEFAULT_MULTI_FACE_ENABLED)
+                putString(AntiPeepConfig.KEY_MULTI_FACE_STRATEGY, MultiFaceStrategy.STRICT.wireValue)
                 putBoolean(AntiPeepConfig.KEY_DEBUG_LOG, AntiPeepConfig.DEFAULT_DEBUG_LOG)
             },
         )

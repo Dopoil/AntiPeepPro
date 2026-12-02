@@ -113,6 +113,7 @@ fun DiagnosticsTab(
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
                 )
+                DiagnosticRow("端侧 AI 检测", "OpenCV YuNet FP16 (MIT)")
                 DiagnosticRow(
                     label = "vivo_aon_service",
                     value = when (diag.vivoAonServiceOnline) {
@@ -251,6 +252,20 @@ fun DiagnosticsTab(
                         Text("一键申请缺失作用域 ($missingCount)")
                     }
                 }
+
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        text = "提示：若在 OriginOS 7 遇到分应用白名单未生效，请先确认上方「系统界面」已勾选并重启系统界面；反馈时附上上方诊断报告与 LSPosed 模块日志中的 [systemui] 片段即可快速定位。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
             }
         }
 
@@ -282,7 +297,7 @@ fun DiagnosticsTab(
                         nativeAonHandlesMultiFace ->
                             "本机当前由原生 AON 硬件直接处理多人脸，本 2D 桥接双检开关仅在无 AON 机型或「强制 2D」模式生效"
                         diag.frontCameraFaceDetectSupported ->
-                            "已就绪 · 全视野 4:3 前摄 ISP（上限 ${diag.frontCameraMaxFaceCount} 人脸）+ 双帧视觉复核，与策略页同步"
+                            "已就绪 · 全视野 4:3 前摄 ISP（上限 ${diag.frontCameraMaxFaceCount} 人脸）+ YuNet 端侧 AI 双检，与策略页同步"
                         else ->
                             "当前前摄未声明 Camera2 ISP 硬件人脸检测能力"
                     },
@@ -331,6 +346,8 @@ fun DiagnosticsTab(
                 DiagnosticRow("开源协议", "GNU GPL v3.0")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 DiagnosticRow("框架规范", "libxposed API 101 / 102")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                DiagnosticRow("端侧 AI 模型", "OpenCV YuNet (MIT)")
 
                 Spacer(Modifier.height(14.dp))
 
@@ -340,7 +357,7 @@ fun DiagnosticsTab(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = "特别鸣谢原作者 酷安@小芳数码 分享的原始模块创意与思路。本模块已获得原作者授权，由 酷安@Aharon 基于公开规范从零重构，完善 OriginOS 6 适配、自适应 AON/2D 桥接、多人脸双检与 Material 3 控制台，遵循 GPL-3.0 协议开源。",
+                        text = "特别鸣谢原作者 酷安@小芳数码 分享的原始模块创意与思路。本模块已获得原作者授权，由 酷安@Aharon 基于公开规范从零重构，完善 OriginOS 6 适配、自适应 AON/2D 桥接、端侧 YuNet AI 多人脸双检与 Material 3 控制台，遵循 GPL-3.0 协议开源；内置 YuNet 人脸检测模型权重源自 OpenCV Zoo（MIT 协议，详见 THIRD_PARTY_NOTICES.md）。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(14.dp),

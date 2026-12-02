@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
+import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import io.github.dopoil.antipeeppro.ui.AppListRepository
 import io.github.dopoil.antipeeppro.ui.ServiceUiState
 import io.github.dopoil.antipeeppro.ui.TuningPreset
@@ -150,14 +151,14 @@ fun StrategyTab(
                 subtitle = if (nativeAonHandlesMultiFace) {
                     "本机具备原生 AON 硬件，自动/原生模式下由硬件直接完成低功耗多人脸防偷窥，无需额外开启"
                 } else {
-                    "仅 2D 桥接生效 · 确认机主后调用前摄全视野画面进行 ISP + 视觉双检，识别画面中的远近旁人"
+                    "仅 2D 桥接生效 · 确认机主后调用前摄全视野画面进行 ISP + YuNet 端侧 AI 双检，精准识别侧脸、暗光与远距旁人"
                 },
                 icon = Icons.Rounded.Groups,
                 trailing = {
                     StatusPill(
                         text = when {
                             nativeAonHandlesMultiFace -> "原生 AON 已内置"
-                            diag.frontCameraFaceDetectSupported -> "ISP + 视觉双检"
+                            diag.frontCameraFaceDetectSupported -> "ISP + YuNet AI"
                             else -> "前摄不支持"
                         },
                         containerColor = if (nativeAonHandlesMultiFace || diag.frontCameraFaceDetectSupported) {
@@ -187,6 +188,57 @@ fun StrategyTab(
                         XposedServiceManager.updateBool(AntiPeepConfig.KEY_MULTI_FACE_ENABLED, it)
                     },
                 )
+
+                AnimatedVisibility(
+                    visible = cfg.multiFaceEnabled && !nativeAonHandlesMultiFace && diag.frontCameraFaceDetectSupported,
+                ) {
+                    Column {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                        Text(
+                            text = "响应策略",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val strategies = listOf(
+                            MultiFaceStrategy.STRICT to "严格防泄露",
+                            MultiFaceStrategy.FAST_OPTIMISTIC to "极速优先",
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            strategies.forEachIndexed { index, (strategy, label) ->
+                                SegmentedButton(
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = strategies.size),
+                                    selected = cfg.multiFaceStrategy == strategy,
+                                    enabled = editable,
+                                    onClick = { XposedServiceManager.updateMultiFaceStrategy(strategy) },
+                                    label = { Text(label, maxLines = 1) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = when (cfg.multiFaceStrategy) {
+                                    MultiFaceStrategy.STRICT ->
+                                        "推荐默认项（先查后显）：确认机主后先完成 YuNet 端侧 AI 与 ISP 双检确认无旁人再解锁正文，杜绝瞬时闪漏（总耗时约 0.55~0.75 秒）。"
+                                    MultiFaceStrategy.FAST_OPTIMISTIC ->
+                                        "先显后复核：2D 认出机主后立刻解锁显示（与单人同速），后台无缝运行 YuNet 复核，检出旁人零宽限期瞬间隐藏；刚发现旁人后的 3 秒内自动切回先查后显防止连发闪漏。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 

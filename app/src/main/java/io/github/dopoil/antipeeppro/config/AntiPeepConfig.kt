@@ -26,6 +26,17 @@ enum class AonBackendMode(val wireValue: String) {
     }
 }
 
+enum class MultiFaceStrategy(val wireValue: String) {
+    STRICT("strict"),
+    FAST_OPTIMISTIC("fast_optimistic");
+
+    companion object {
+        fun fromWire(value: String?): MultiFaceStrategy {
+            return entries.firstOrNull { it.wireValue == value } ?: STRICT
+        }
+    }
+}
+
 data class ConfigSnapshot(
     val masterEnabled: Boolean = AntiPeepConfig.DEFAULT_MASTER_ENABLED,
     val backendMode: AonBackendMode = AonBackendMode.AUTO,
@@ -39,6 +50,7 @@ data class ConfigSnapshot(
     val appFilterMode: AppFilterMode = AppFilterMode.ALL,
     val filteredPackages: Set<String> = emptySet(),
     val multiFaceEnabled: Boolean = AntiPeepConfig.DEFAULT_MULTI_FACE_ENABLED,
+    val multiFaceStrategy: MultiFaceStrategy = MultiFaceStrategy.STRICT,
     val debugLog: Boolean = AntiPeepConfig.DEFAULT_DEBUG_LOG,
 ) {
     fun shouldProtectHeadsUpPackage(packageName: String?): Boolean {
@@ -76,6 +88,7 @@ object AntiPeepConfig {
     const val KEY_FILTERED_PACKAGES_LEGACY = "filtered_packages"
 
     const val KEY_MULTI_FACE_ENABLED = "multi_face_enabled"
+    const val KEY_MULTI_FACE_STRATEGY = "multi_face_strategy"
     const val KEY_DEBUG_LOG = "debug_log"
 
     const val DEFAULT_MASTER_ENABLED = true
@@ -162,6 +175,9 @@ object AntiPeepConfig {
             appFilterMode = AppFilterMode.fromWire(safeString(KEY_APP_FILTER_MODE, AppFilterMode.ALL.wireValue)),
             filteredPackages = filteredPackages,
             multiFaceEnabled = safeBool(KEY_MULTI_FACE_ENABLED, DEFAULT_MULTI_FACE_ENABLED),
+            multiFaceStrategy = MultiFaceStrategy.fromWire(
+                safeString(KEY_MULTI_FACE_STRATEGY, MultiFaceStrategy.STRICT.wireValue)
+            ),
             debugLog = safeBool(KEY_DEBUG_LOG, DEFAULT_DEBUG_LOG),
         )
     }

@@ -45,7 +45,9 @@ object AonProtocol {
     const val MIN_PREEMPT_COOLDOWN_MS = 1500L
 
     // Phase 4 time-sliced Camera2 hybrid multi-face probe timing constants
-    const val MULTI_FACE_RELEASE_GAP_MS = 120L
+    const val MULTI_FACE_RELEASE_GAP_MS = 50L
+    const val MULTI_FACE_CAMERA_BUSY_RETRY_DELAY_MS = 60L
+    const val MULTI_FACE_RECENT_PEEPER_WINDOW_MS = 3_000L
     const val MULTI_FACE_BUSY_COOLDOWN_MS = 10_000L
     const val MULTI_FACE_PERMISSION_COOLDOWN_MS = 60_000L
 
@@ -84,13 +86,13 @@ object AonProtocol {
         inGraceWindow: Boolean,
         config: ConfigSnapshot,
     ): Long {
-        val maxBackoff = config.backoffMaxMs.toLong().coerceAtLeast(300L)
+        val maxBackoff = config.backoffMaxMs.toLong().coerceAtLeast(200L)
         if (inGraceWindow) {
-            return minOf(300L, maxBackoff)
+            return minOf(200L, maxBackoff)
         }
         return when {
-            consecutiveFailures <= 1 -> minOf(300L, maxBackoff)
-            consecutiveFailures == 2 -> minOf(600L, maxBackoff)
+            consecutiveFailures <= 1 -> minOf(200L, maxBackoff)
+            consecutiveFailures == 2 -> minOf(400L, maxBackoff)
             else -> maxBackoff
         }
     }

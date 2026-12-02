@@ -328,7 +328,7 @@ object SystemServerHooks : ScopeHookHandler {
 
         synchronized(engineLock) {
             engine?.let { return it }
-            val thread = HandlerThread("AntiPeepAonBridge", Process.THREAD_PRIORITY_BACKGROUND).apply {
+            val thread = HandlerThread("AntiPeepAonBridge", Process.THREAD_PRIORITY_DEFAULT).apply {
                 isDaemon = true
                 start()
             }

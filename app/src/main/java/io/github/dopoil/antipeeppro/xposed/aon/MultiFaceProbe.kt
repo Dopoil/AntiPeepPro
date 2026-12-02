@@ -35,7 +35,11 @@ import kotlin.math.roundToInt
 sealed class MultiFaceResult {
     data class SingleOrNoFace(val faceCount: Int) : MultiFaceResult()
     data class MultiFaceDetected(val faceCount: Int) : MultiFaceResult()
-    data class Unavailable(val reason: String, val isPermissionError: Boolean = false) : MultiFaceResult()
+    data class Unavailable(
+        val reason: String,
+        val isPermissionError: Boolean = false,
+        val isRetryableBusy: Boolean = false,
+    ) : MultiFaceResult()
 }
 
 interface MultiFaceProbe {
@@ -68,15 +72,16 @@ internal object MultiFaceGeometry {
     }
 
     /**
-     * Selects an optimal full-FoV stream dimension matching the sensor's native aspect ratio
-     * (e.g. 4:3 1280x960) so distant/side bystanders stay large and inside the FoV.
+     * Selects an optimal native-FoV stream dimension matching the sensor's aspect ratio
+     * (preferring `640x480` over `1280x960` for 4:3 sensors) so distant/side bystanders stay
+     * inside the full FoV while camera startup and memory copies stay minimal.
      */
     fun selectPreviewDim(
         candidates: List<Dim>,
         activeWidth: Int,
         activeHeight: Int,
     ): Dim {
-        if (candidates.isEmpty()) return Dim(1280, 960)
+        if (candidates.isEmpty()) return Dim(640, 480)
         val sensorRatio = if (activeWidth > 0 && activeHeight > 0) {
             activeWidth.toDouble() / activeHeight.toDouble()
         } else {
@@ -84,21 +89,49 @@ internal object MultiFaceGeometry {
         }
 
         val nativeFullFov = candidates.filter { dim ->
-            if (dim.width !in 640..1280 || dim.height < 480) return@filter false
+            if (dim.width !in 480..1280 || dim.height < 360) return@filter false
             if (dim.width % 2 != 0 || dim.height % 2 != 0) return@filter false
             val ratio = dim.width.toDouble() / dim.height.toDouble()
             abs(ratio - sensorRatio) <= 0.06
         }
         if (nativeFullFov.isNotEmpty()) {
+            val vgaOrAbove = nativeFullFov.filter { it.width >= 640 && it.height >= 480 }
+            if (vgaOrAbove.isNotEmpty()) {
+                return vgaOrAbove.minByOrNull { it.width * it.height } ?: vgaOrAbove.first()
+            }
             return nativeFullFov.maxByOrNull { it.width * it.height } ?: nativeFullFov.first()
         }
 
-        val medium = candidates.filter { it.width >= 640 && it.height >= 480 && it.width % 2 == 0 }
+        val medium = candidates.filter {
+            it.width >= 480 && it.height >= 360 && it.width % 2 == 0 && it.height % 2 == 0
+        }
         if (medium.isNotEmpty()) {
-            return medium.minByOrNull { abs(it.width * it.height - 960 * 720) } ?: medium.first()
+            return medium.minByOrNull { abs(it.width * it.height - 640 * 480) } ?: medium.first()
         }
 
         return candidates.maxByOrNull { it.width * it.height } ?: Dim(640, 480)
+    }
+
+    /**
+     * Computes upright YuNet input dimensions rounded to multiples of 32 (`>= 64`),
+     * e.g. `640x480` rotated `90°`/`270°` -> `192x256`.
+     */
+    fun computeYuNetInputDim(
+        srcW: Int,
+        srcH: Int,
+        rotationCw: Int,
+        targetLongEdge: Int = 256,
+    ): Dim {
+        if (srcW < 64 || srcH < 64) return Dim(0, 0)
+        val rot = ((rotationCw % 360) + 360) % 360
+        val swapped = rot == 90 || rot == 270
+        val upW = if (swapped) srcH else srcW
+        val upH = if (swapped) srcW else srcH
+        val longEdge = maxOf(upW, upH)
+        val scale = targetLongEdge.toDouble() / longEdge.toDouble()
+        val dstW = ((upW * scale) / 32.0).roundToInt().times(32).coerceAtLeast(64)
+        val dstH = ((upH * scale) / 32.0).roundToInt().times(32).coerceAtLeast(64)
+        return Dim(dstW, dstH)
     }
 
     /**
@@ -188,20 +221,139 @@ internal object MultiFaceGeometry {
         }
         return true
     }
+
+    fun computeIoU(a: NormRect, b: NormRect): Float {
+        val ix1 = maxOf(a.left, b.left)
+        val iy1 = maxOf(a.top, b.top)
+        val ix2 = minOf(a.right, b.right)
+        val iy2 = minOf(a.bottom, b.bottom)
+        val iw = (ix2 - ix1).coerceAtLeast(0f)
+        val ih = (iy2 - iy1).coerceAtLeast(0f)
+        if (iw <= 0f || ih <= 0f) return 0f
+        val inter = iw * ih
+        val union = a.width * a.height + b.width * b.height - inter
+        return if (union <= 0f) 0f else inter / union
+    }
+
+    fun isBoxDisjointFromAny(
+        box: NormRect,
+        ispBoxes: List<NormRect>,
+        maxIoU: Float = 0.15f,
+    ): Boolean {
+        if (ispBoxes.isEmpty()) return false
+        val center = NormPoint(
+            x = (box.left + box.right) * 0.5f,
+            y = (box.top + box.bottom) * 0.5f,
+        )
+        if (!isPointDisjointFromAny(center, ispBoxes)) return false
+        for (isp in ispBoxes) {
+            if (computeIoU(box, isp) >= maxIoU) return false
+        }
+        return true
+    }
+
+    data class YuNetNormHit(
+        val rect: NormRect,
+        val score: Float,
+    )
+
+    data class FusionPassDecision(
+        val confirmedMultiFaceCount: Int,
+        val highConfCount: Int,
+        val softConfCount: Int,
+        val nextSoftMultiConfirmCount: Int,
+        val nextDisjointSoftConfirmCount: Int,
+    )
+
+    fun evaluateFusionPass(
+        hits: List<YuNetNormHit>,
+        ispBoxes: List<NormRect>,
+        prevSoftMultiConfirmCount: Int,
+        prevDisjointSoftConfirmCount: Int,
+        highScoreThreshold: Float = 0.58f,
+        softScoreThreshold: Float = 0.46f,
+        disjointHighScoreThreshold: Float = 0.55f,
+    ): FusionPassDecision {
+        val highConfCount = hits.count { it.score >= highScoreThreshold }
+        val softConfCount = hits.count { it.score >= softScoreThreshold }
+        val nextSoftMultiConfirmCount = if (softConfCount >= 2) {
+            prevSoftMultiConfirmCount + 1
+        } else {
+            prevSoftMultiConfirmCount
+        }
+        var nextDisjointSoftConfirmCount = prevDisjointSoftConfirmCount
+
+        if (highConfCount >= 2) {
+            return FusionPassDecision(
+                confirmedMultiFaceCount = highConfCount,
+                highConfCount = highConfCount,
+                softConfCount = softConfCount,
+                nextSoftMultiConfirmCount = nextSoftMultiConfirmCount,
+                nextDisjointSoftConfirmCount = nextDisjointSoftConfirmCount,
+            )
+        }
+
+        if (nextSoftMultiConfirmCount >= 2) {
+            return FusionPassDecision(
+                confirmedMultiFaceCount = maxOf(softConfCount, 2),
+                highConfCount = highConfCount,
+                softConfCount = softConfCount,
+                nextSoftMultiConfirmCount = nextSoftMultiConfirmCount,
+                nextDisjointSoftConfirmCount = nextDisjointSoftConfirmCount,
+            )
+        }
+
+        if (ispBoxes.isNotEmpty() && hits.isNotEmpty()) {
+            val disjointHigh = hits.count { hit ->
+                hit.score >= disjointHighScoreThreshold && isBoxDisjointFromAny(hit.rect, ispBoxes)
+            }
+            if (disjointHigh >= 1) {
+                return FusionPassDecision(
+                    confirmedMultiFaceCount = ispBoxes.size + disjointHigh,
+                    highConfCount = highConfCount,
+                    softConfCount = softConfCount,
+                    nextSoftMultiConfirmCount = nextSoftMultiConfirmCount,
+                    nextDisjointSoftConfirmCount = nextDisjointSoftConfirmCount,
+                )
+            }
+            val disjointSoft = hits.count { hit ->
+                hit.score >= softScoreThreshold && isBoxDisjointFromAny(hit.rect, ispBoxes)
+            }
+            if (disjointSoft >= 1) {
+                nextDisjointSoftConfirmCount++
+                if (nextDisjointSoftConfirmCount >= 2) {
+                    return FusionPassDecision(
+                        confirmedMultiFaceCount = ispBoxes.size + disjointSoft,
+                        highConfCount = highConfCount,
+                        softConfCount = softConfCount,
+                        nextSoftMultiConfirmCount = nextSoftMultiConfirmCount,
+                        nextDisjointSoftConfirmCount = nextDisjointSoftConfirmCount,
+                    )
+                }
+            }
+        }
+
+        return FusionPassDecision(
+            confirmedMultiFaceCount = 0,
+            highConfCount = highConfCount,
+            softConfCount = softConfCount,
+            nextSoftMultiConfirmCount = nextSoftMultiConfirmCount,
+            nextDisjointSoftConfirmCount = nextDisjointSoftConfirmCount,
+        )
+    }
 }
 
 /**
- * Phase 4 v2 time-sliced Camera2 hybrid multi-face counter running inside {@code system_server}.
+ * Phase 4 v3 time-sliced Camera2 hybrid multi-face counter running inside {@code system_server}.
  *
- * Designed specifically for real-world shoulder-surfing (including a close screen-lit owner with
- * a distant dimmer bystander behind them):
- * 1. Full-FoV native-aspect-ratio (e.g. 4:3 1280x960) Camera2 stream with
+ * Combines:
+ * 1. Native full-FoV 4:3 (e.g. `640x480`) Camera2 stream with
  *    {@code CONTROL_SCENE_MODE_FACE_PRIORITY} + hardware ISP {@code STATISTICS_FACE_DETECT_MODE}.
- * 2. AE-convergence gate + patient observation window so distant bystanders have time to expose
- *    and lock on (never early-exiting while 0 faces are seen).
- * 3. Two complementary full-width (~768x1024) software {@link FaceDetector} checks (Pass 1: normal
- *    luma; Pass 2: shadow-lifted gamma LUT) plus cross-detector disjoint-location fusion when ISP
- *    tracks a close owner and software spots a distant frontal bystander.
+ * 2. Pure-Kotlin multi-threaded YuNet CNN (`192x256` BGR) for angled profiles, eyeglasses,
+ *    distant bystanders, and dark scenes, with safe fallback to legacy {@link FaceDetector} if
+ *    weights cannot be loaded.
+ * 3. Fast AE-warmup + 2-check confirmation (~140ms capture window, `850ms` timeout cap) plus
+ *    cross-detector ISP+YuNet disjoint-box fusion.
  */
 class Camera2MultiFaceProbe(
     private val context: Context,
@@ -230,6 +382,15 @@ class Camera2MultiFaceProbe(
         val hits: List<SwFaceHit>,
     )
 
+    private class YuvSnapshot(
+        val y: ByteArray,
+        val u: ByteArray,
+        val v: ByteArray,
+        val width: Int,
+        val height: Int,
+        val meanY: Float,
+    )
+
     @Volatile
     private var cachedSpec: FrontCameraSpec? = null
 
@@ -238,6 +399,16 @@ class Camera2MultiFaceProbe(
 
     @Volatile
     private var loggedFirstProbe: Boolean = false
+
+    private val detectorLock = Any()
+
+    @Volatile
+    private var cachedDetector: YuNetFaceDetector? = null
+
+    @Volatile
+    private var yunetLoadFailed: Boolean = false
+
+    private var bgrBuffer: FloatArray? = null
 
     private val handlerExecutor = Executor { command -> handler.post(command) }
 
@@ -326,6 +497,29 @@ class Camera2MultiFaceProbe(
         }.getOrDefault(Surface.ROTATION_0)
     }
 
+    private fun getOrLoadDetector(): YuNetFaceDetector? {
+        cachedDetector?.let { return it }
+        if (yunetLoadFailed) return null
+        synchronized(detectorLock) {
+            cachedDetector?.let { return it }
+            if (yunetLoadFailed) return null
+            val t0 = SystemClock.elapsedRealtime()
+            val loaded = runCatching {
+                val model = YuNetModel.loadFromResources(Camera2MultiFaceProbe::class.java.classLoader)
+                YuNetFaceDetector(model, workerThreads = YuNetFaceDetector.DEFAULT_WORKERS)
+            }.onFailure { tr ->
+                yunetLoadFailed = true
+                ModuleLog.w("YuNet model load failed; falling back to legacy FaceDetector", tr)
+            }.getOrNull()
+            if (loaded != null) {
+                cachedDetector = loaded
+                val dt = SystemClock.elapsedRealtime() - t0
+                ModuleLog.i("YuNet AI multi-face detector ready (${dt}ms cold load, workers=${YuNetFaceDetector.DEFAULT_WORKERS})")
+            }
+            return loaded
+        }
+    }
+
     override fun isSupported(): Boolean = resolveSpec() != null
 
     override fun probe(onResult: (MultiFaceResult) -> Unit): CancelHandle {
@@ -345,6 +539,7 @@ class Camera2MultiFaceProbe(
         var captureSession: CameraCaptureSession? = null
         var imageReader: ImageReader? = null
 
+        var imagesSeen = 0
         var framesSeen = 0
         var aeConverged = false
         var lastAeState = -1
@@ -352,19 +547,25 @@ class Camera2MultiFaceProbe(
         var swHighMaxFaces = 0
         var swSoftMultiConfirmCount = 0
         var disjointSoftConfirmCount = 0
-        var swChecksDone = 0
-        var framesSinceFirstFace = 0
+        var checksDone = 0
+        var lastCheckFrame = 0
+        var totalYuNetMs = 0L
+        var usedYuNet = false
         var latestIspRects: List<MultiFaceGeometry.NormRect> = emptyList()
 
-        // Single-slot luma snapshot populated only when a software check is requested.
-        var wantLumaSnapshot = false
-        var latestLuma: ByteArray? = null
-        var latestLumaWidth = 0
-        var latestLumaHeight = 0
+        // Single-slot YUV snapshot populated once per requested check after frame 1 warmup.
+        var wantYuvSnapshot = false
+        var hasFreshYuv = false
+        var latestYuv: YuvSnapshot? = null
 
         val rotationCw = MultiFaceGeometry.frontCameraUprightRotationCw(
             sensorOrientation = spec.sensorOrientation,
             displayRotation = currentDisplayRotation(),
+        )
+        var yunetDim = MultiFaceGeometry.computeYuNetInputDim(
+            srcW = spec.previewSize.width,
+            srcH = spec.previewSize.height,
+            rotationCw = rotationCw,
         )
 
         lateinit var timeoutRunnable: Runnable
@@ -388,43 +589,28 @@ class Camera2MultiFaceProbe(
             if (reader != null) {
                 runCatching { reader.close() }
             }
-            latestLuma = null
+            latestYuv = null
+            hasFreshYuv = false
         }
 
-        /**
-         * Evaluates the captured luma snapshot via Android's built-in FaceDetector.
-         * Pass 1 uses normal luma; Pass 2 uses shadow-lifted gamma LUT for darker distant faces.
-         * Returns detected multi-face count (>= 2) if confirmed, or 0/1 otherwise.
-         */
-        fun evaluateSoftwareSnapshot(shadowLift: Boolean): Int {
-            val luma = latestLuma ?: return 0
-            val w = latestLumaWidth
-            val h = latestLumaHeight
-            latestLuma = null
-            if (w <= 0 || h <= 0) return 0
-
+        fun evaluateLegacySnapshot(yuv: YuvSnapshot, shadowLift: Boolean): Int {
             val scan = scanFacesFromLuma(
-                luma = luma,
-                srcW = w,
-                srcH = h,
+                luma = yuv.y,
+                srcW = yuv.width,
+                srcH = yuv.height,
                 rotationCw = rotationCw,
                 shadowLift = shadowLift,
             )
-            swChecksDone++
+            checksDone++
             if (scan.highConfCount > swHighMaxFaces) swHighMaxFaces = scan.highConfCount
             if (scan.softConfCount >= 2) swSoftMultiConfirmCount++
 
-            // Rule A: Single-frame high-confidence multi-face (>= 0.40f)
             if (scan.highConfCount >= 2) {
                 return scan.highConfCount
             }
-
-            // Rule B: Two-frame consistent soft-confidence multi-face (>= 0.34f across both passes)
             if (swSoftMultiConfirmCount >= 2) {
                 return maxOf(scan.softConfCount, 2)
             }
-
-            // Rule C: Cross-detector disjoint-location fusion (ISP locked close owner + SW spotted distant bystander)
             if (latestIspRects.isNotEmpty() && scan.hits.isNotEmpty()) {
                 val disjointHigh = scan.hits.count { hit ->
                     hit.confidence >= SW_DISJOINT_HIGH_CONFIDENCE &&
@@ -444,8 +630,98 @@ class Camera2MultiFaceProbe(
                     }
                 }
             }
-
             return scan.highConfCount
+        }
+
+        /**
+         * Evaluates the captured YUV snapshot with YuNet CNN (or legacy FaceDetector fallback),
+         * applying ISP+YuNet cross-detector disjoint fusion. Returns `>= 2` if confirmed multi-face,
+         * or single-face high-confidence count (`0`/`1`) otherwise.
+         */
+        fun evaluateSnapshot(forceShadowLift: Boolean): Int {
+            val yuv = latestYuv ?: return 0
+            latestYuv = null
+            hasFreshYuv = false
+            lastCheckFrame = framesSeen
+            if (yuv.width <= 0 || yuv.height <= 0) return 0
+
+            val detector = getOrLoadDetector() ?: return evaluateLegacySnapshot(yuv, forceShadowLift)
+            usedYuNet = true
+
+            val dim = MultiFaceGeometry.computeYuNetInputDim(yuv.width, yuv.height, rotationCw)
+            if (dim.width < 64 || dim.height < 64) return 0
+            yunetDim = dim
+            val neededBgr = 3 * dim.width * dim.height
+            val bgr = bgrBuffer?.takeIf { it.size == neededBgr } ?: FloatArray(neededBgr).also { bgrBuffer = it }
+
+            val faces = runCatching {
+                val t0 = SystemClock.elapsedRealtime()
+                val liftThreshold = if (forceShadowLift || yuv.meanY < SHADOW_LIFT_MEAN_Y) 256f else 68f
+                YuNetFaceDetector.yuv420ToUprightBgrNchw(
+                    yPlane = yuv.y,
+                    uPlane = yuv.u,
+                    vPlane = yuv.v,
+                    srcW = yuv.width,
+                    srcH = yuv.height,
+                    yRowStride = yuv.width,
+                    yPixelStride = 1,
+                    uvRowStride = yuv.width ushr 1,
+                    uvPixelStride = 1,
+                    rotationCw = rotationCw,
+                    dstW = dim.width,
+                    dstH = dim.height,
+                    applyLowLightGamma = true,
+                    lowLightMeanY = liftThreshold,
+                    outBgrNchw = bgr,
+                )
+                val detected = detector.detectFromBgrNchw(
+                    bgrNchw = bgr,
+                    width = dim.width,
+                    height = dim.height,
+                    scoreThreshold = YUNET_SOFT_SCORE,
+                    nmsThreshold = YuNetFaceDetector.DEFAULT_NMS_THRESHOLD,
+                )
+                totalYuNetMs += (SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L)
+                detected
+            }.onFailure { tr ->
+                ModuleLog.d("YuNet inference error: ${tr.message}")
+            }.getOrNull() ?: emptyList()
+
+            val invW = 1f / dim.width.toFloat()
+            val invH = 1f / dim.height.toFloat()
+            val normHits = faces.map { face ->
+                MultiFaceGeometry.YuNetNormHit(
+                    rect = MultiFaceGeometry.NormRect(
+                        left = (face.x1 * invW).coerceIn(0f, 1f),
+                        top = (face.y1 * invH).coerceIn(0f, 1f),
+                        right = (face.x2 * invW).coerceIn(0f, 1f),
+                        bottom = (face.y2 * invH).coerceIn(0f, 1f),
+                    ),
+                    score = face.score,
+                )
+            }
+
+            val decision = MultiFaceGeometry.evaluateFusionPass(
+                hits = normHits,
+                ispBoxes = latestIspRects,
+                prevSoftMultiConfirmCount = swSoftMultiConfirmCount,
+                prevDisjointSoftConfirmCount = disjointSoftConfirmCount,
+                highScoreThreshold = YUNET_HIGH_SCORE,
+                softScoreThreshold = YUNET_SOFT_SCORE,
+                disjointHighScoreThreshold = YUNET_DISJOINT_HIGH_SCORE,
+            )
+            checksDone++
+            swSoftMultiConfirmCount = decision.nextSoftMultiConfirmCount
+            disjointSoftConfirmCount = decision.nextDisjointSoftConfirmCount
+            if (decision.highConfCount > swHighMaxFaces) {
+                swHighMaxFaces = decision.highConfCount
+            }
+
+            return if (decision.confirmedMultiFaceCount >= 2) {
+                decision.confirmedMultiFaceCount
+            } else {
+                decision.highConfCount
+            }
         }
 
         fun finish(result: MultiFaceResult?) {
@@ -453,10 +729,16 @@ class Camera2MultiFaceProbe(
             val elapsed = SystemClock.elapsedRealtime() - probeOpenAtMs
             closeResources()
             if (result != null) {
-                val summary = "MultiFace probe done (${elapsed}ms): size=${spec.previewSize.width}x${spec.previewSize.height} " +
+                val engineTag = if (usedYuNet) {
+                    "yunet(${yunetDim.width}x${yunetDim.height},${totalYuNetMs}ms)"
+                } else {
+                    "legacy_sw"
+                }
+                val summary = "MultiFace probe done (${elapsed}ms): engine=$engineTag " +
+                    "size=${spec.previewSize.width}x${spec.previewSize.height} " +
                     "frames=$framesSeen ae=$lastAeState(conv=$aeConverged) " +
                     "ispMax=$ispMaxFaces swHigh=$swHighMaxFaces swSoft2=$swSoftMultiConfirmCount " +
-                    "disjoint2=$disjointSoftConfirmCount checks=$swChecksDone -> $result"
+                    "disjoint2=$disjointSoftConfirmCount checks=$checksDone -> $result"
                 if (!loggedFirstProbe) {
                     loggedFirstProbe = true
                     ModuleLog.i(summary)
@@ -470,8 +752,8 @@ class Camera2MultiFaceProbe(
         timeoutRunnable = Runnable {
             if (finished.get()) return@Runnable
             var multiFacesFromTimeout = 0
-            if (swChecksDone < MAX_SW_CHECKS && latestLuma != null) {
-                val count = evaluateSoftwareSnapshot(shadowLift = true)
+            if (checksDone < MAX_YUNET_CHECKS && hasFreshYuv) {
+                val count = evaluateSnapshot(forceShadowLift = true)
                 if (count >= 2) multiFacesFromTimeout = count
             }
             val bestFaces = maxOf(ispMaxFaces, swHighMaxFaces, multiFacesFromTimeout)
@@ -504,8 +786,12 @@ class Camera2MultiFaceProbe(
                         aeState == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
                     if ((stateReady && framesSeen >= MIN_AE_FRAMES) || framesSeen >= AE_WARMUP_FALLBACK_FRAMES) {
                         aeConverged = true
-                        wantLumaSnapshot = true
                     }
+                }
+
+                // Arm first snapshot as soon as streaming starts so frame 2/3 YUV is ready immediately.
+                if (checksDone == 0 && !hasFreshYuv && !wantYuvSnapshot) {
+                    wantYuvSnapshot = true
                 }
 
                 val ispFaces = result.get(CaptureResult.STATISTICS_FACES)
@@ -532,41 +818,48 @@ class Camera2MultiFaceProbe(
                     return
                 }
 
-                // 2. Schedule second snapshot midway through the post-AE scan window for shadow-lifted check.
-                if (aeConverged &&
-                    swChecksDone == 1 &&
-                    framesSeen >= SECOND_SW_CHECK_FRAME &&
-                    latestLuma == null &&
-                    !wantLumaSnapshot
-                ) {
-                    wantLumaSnapshot = true
+                // 2. Pre-arm Pass 2 (and optional rescue Pass 3 when 0 faces were found) ahead of frame arrival.
+                if (aeConverged && !hasFreshYuv && !wantYuvSnapshot) {
+                    val preBestFaces = maxOf(ispMaxFaces, swHighMaxFaces)
+                    val armPass2 = checksDone == 1 && framesSeen >= lastCheckFrame + PASS2_FRAME_DELTA - 1
+                    val armPass3 = checksDone == 2 &&
+                        preBestFaces == 0 &&
+                        framesSeen >= lastCheckFrame + RESCUE_FRAME_DELTA - 1
+                    if (armPass2 || armPass3) {
+                        wantYuvSnapshot = true
+                    }
                 }
 
-                // 3. Run software FaceDetector on the captured upright full-FoV luma frame.
-                //    Pass 1 (swChecksDone == 0): standard luma.
-                //    Pass 2 (swChecksDone == 1): shadow-lifted gamma LUT for darker distant bystanders.
-                if (aeConverged && latestLuma != null && swChecksDone < MAX_SW_CHECKS) {
-                    val swMultiOrCount = evaluateSoftwareSnapshot(shadowLift = swChecksDone >= 1)
-                    if (swMultiOrCount >= 2) {
-                        finish(MultiFaceResult.MultiFaceDetected(swMultiOrCount))
-                        return
+                // 3. Execute YuNet / fusion pass once AE warmed up and fresh YUV snapshot arrived.
+                if (aeConverged && hasFreshYuv) {
+                    val currentBest = maxOf(ispMaxFaces, swHighMaxFaces)
+                    val shouldRunPass1 = checksDone == 0
+                    val shouldRunPass2 = checksDone == 1 && framesSeen >= lastCheckFrame + PASS2_FRAME_DELTA
+                    val shouldRunPass3 = checksDone == 2 &&
+                        currentBest == 0 &&
+                        framesSeen >= lastCheckFrame + RESCUE_FRAME_DELTA
+
+                    if (shouldRunPass1 || shouldRunPass2 || shouldRunPass3) {
+                        val forceShadowLift = when {
+                            shouldRunPass1 -> false
+                            shouldRunPass3 -> true
+                            else -> (latestYuv?.meanY ?: 128f) < SHADOW_LIFT_MEAN_Y || currentBest == 0
+                        }
+                        val swMultiOrCount = evaluateSnapshot(forceShadowLift = forceShadowLift)
+                        if (swMultiOrCount >= 2) {
+                            finish(MultiFaceResult.MultiFaceDetected(swMultiOrCount))
+                            return
+                        }
                     }
                 }
 
                 val bestFaces = maxOf(ispMaxFaces, swHighMaxFaces)
-                if (bestFaces >= 1) {
-                    framesSinceFirstFace++
-                }
-
-                // 4. Only conclude "single person alone" after AE converged, at least 1 face was
-                //    actually seen, enough frames/time elapsed for a distant bystander to expose
-                //    and lock on, and both normal + shadow-lifted software checks confirmed <= 1 face.
                 val captureElapsed = now - captureStartAtMs
+
+                // 4. Confirm single owner cleanly as soon as 2 YuNet+ISP checks pass and >= 140ms elapsed.
                 if (aeConverged &&
                     bestFaces >= 1 &&
-                    swChecksDone >= MAX_SW_CHECKS &&
-                    framesSinceFirstFace >= POST_FACE_CONFIRM_FRAMES &&
-                    framesSeen >= MIN_TOTAL_CONFIRM_FRAMES &&
+                    checksDone >= MIN_YUNET_CHECKS_TO_CONFIRM &&
                     captureElapsed >= MIN_ACTIVE_CAPTURE_MS
                 ) {
                     finish(MultiFaceResult.SingleOrNoFace(bestFaces))
@@ -592,13 +885,13 @@ class Camera2MultiFaceProbe(
                             { r ->
                                 runCatching {
                                     r.acquireLatestImage()?.use { img ->
-                                        if (wantLumaSnapshot && !finished.get()) {
-                                            wantLumaSnapshot = false
-                                            val extracted = extractPackedLuma(img)
+                                        imagesSeen++
+                                        if (imagesSeen >= MIN_AE_FRAMES && wantYuvSnapshot && !finished.get()) {
+                                            wantYuvSnapshot = false
+                                            val extracted = extractYuvSnapshot(img)
                                             if (extracted != null) {
-                                                latestLuma = extracted
-                                                latestLumaWidth = img.width
-                                                latestLumaHeight = img.height
+                                                latestYuv = extracted
+                                                hasFreshYuv = true
                                             }
                                         }
                                     }
@@ -680,9 +973,11 @@ class Camera2MultiFaceProbe(
                         finish(MultiFaceResult.Unavailable("security_denied", isPermissionError = true))
                     }
                 } catch (cae: CameraAccessException) {
-                    ModuleLog.d("Camera2 openCamera unavailable (reason=${cae.reason})")
+                    val isBusy = cae.reason == CameraAccessException.CAMERA_IN_USE ||
+                        cae.reason == CameraAccessException.MAX_CAMERAS_IN_USE
+                    ModuleLog.d("Camera2 openCamera unavailable (reason=${cae.reason}, busy=$isBusy)")
                     handler.post {
-                        finish(MultiFaceResult.Unavailable("camera_access_${cae.reason}"))
+                        finish(MultiFaceResult.Unavailable("camera_access_${cae.reason}", isRetryableBusy = isBusy))
                     }
                 } catch (tr: Throwable) {
                     ModuleLog.w("Camera2 openCamera threw: ${tr.message}")
@@ -701,45 +996,97 @@ class Camera2MultiFaceProbe(
         }
     }
 
-    private fun extractPackedLuma(image: Image): ByteArray? {
-        val plane = image.planes.firstOrNull() ?: return null
+    private fun extractYuvSnapshot(image: Image): YuvSnapshot? {
+        val planes = image.planes
+        if (planes.size < 3) return null
         val width = image.width
         val height = image.height
+        if (width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0) return null
+
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val uvW = width ushr 1
+        val uvH = height ushr 1
+
+        val yOut = ByteArray(width * height)
+        val uOut = ByteArray(uvW * uvH)
+        val vOut = ByteArray(uvW * uvH)
+
+        val maxStride = maxOf(yPlane.rowStride, uPlane.rowStride, vPlane.rowStride)
+        val scratchRow = ByteArray(maxStride)
+
+        if (!copyPlaneToTightArray(yPlane, width, height, yOut, scratchRow)) return null
+        if (!copyPlaneToTightArray(uPlane, uvW, uvH, uOut, scratchRow)) return null
+        if (!copyPlaneToTightArray(vPlane, uvW, uvH, vOut, scratchRow)) return null
+
+        val meanY = computeSparseMeanY(yOut, width, height)
+        return YuvSnapshot(y = yOut, u = uOut, v = vOut, width = width, height = height, meanY = meanY)
+    }
+
+    private fun copyPlaneToTightArray(
+        plane: Image.Plane,
+        planeW: Int,
+        planeH: Int,
+        dst: ByteArray,
+        scratchRow: ByteArray,
+    ): Boolean {
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         val buffer = plane.buffer
         buffer.rewind()
+        val limit = buffer.limit()
 
-        val out = ByteArray(width * height)
-        if (pixelStride == 1 && rowStride == width) {
-            buffer.get(out, 0, out.size)
-            return out
+        if (pixelStride == 1 && rowStride == planeW) {
+            val count = minOf(dst.size, limit)
+            buffer.get(dst, 0, count)
+            return count == dst.size
         }
-        val rowBuf = ByteArray(rowStride)
-        for (y in 0 until height) {
-            val toRead = minOf(rowStride, buffer.remaining())
-            if (toRead <= 0) break
-            buffer.get(rowBuf, 0, toRead)
-            val dstRow = y * width
+
+        for (row in 0 until planeH) {
+            val rowStart = row * rowStride
+            if (rowStart >= limit) break
+            buffer.position(rowStart)
+            val available = minOf(rowStride, limit - rowStart)
+            buffer.get(scratchRow, 0, available)
+            val dstRow = row * planeW
             if (pixelStride == 1) {
-                System.arraycopy(rowBuf, 0, out, dstRow, minOf(width, toRead))
+                System.arraycopy(scratchRow, 0, dst, dstRow, minOf(planeW, available))
             } else {
                 var x = 0
                 var srcIdx = 0
-                while (x < width && srcIdx < toRead) {
-                    out[dstRow + x] = rowBuf[srcIdx]
+                while (x < planeW && srcIdx < available) {
+                    dst[dstRow + x] = scratchRow[srcIdx]
                     x++
                     srcIdx += pixelStride
                 }
             }
         }
-        return out
+        return true
+    }
+
+    private fun computeSparseMeanY(yPlane: ByteArray, width: Int, height: Int): Float {
+        val stepY = maxOf(1, height / 12)
+        val stepX = maxOf(1, width / 12)
+        var sum = 0L
+        var count = 0
+        var y = 0
+        while (y < height) {
+            val rowOff = y * width
+            var x = 0
+            while (x < width) {
+                sum += yPlane[rowOff + x].toInt() and 0xFF
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+        return if (count == 0) 128f else sum.toFloat() / count.toFloat()
     }
 
     /**
-     * Converts packed Y luma into an upright high-resolution {@link Bitmap.Config.RGB_565} bitmap
-     * (e.g. 1280x960 -> 768x1024) with optional shadow-lifting gamma LUT, then runs Android's
-     * built-in {@link FaceDetector}. Zero external ML libraries; detects distant faces up to ~2m.
+     * Fallback detector using Android's built-in {@link FaceDetector} if YuNet model loading
+     * is unavailable in an unexpected runtime environment.
      */
     private fun scanFacesFromLuma(
         luma: ByteArray,
@@ -831,14 +1178,20 @@ class Camera2MultiFaceProbe(
     }
 
     companion object {
-        private const val PROBE_TIMEOUT_MS = 1450L
-        private const val MIN_AE_FRAMES = 4
-        private const val AE_WARMUP_FALLBACK_FRAMES = 6
-        private const val SECOND_SW_CHECK_FRAME = 9
-        private const val MIN_TOTAL_CONFIRM_FRAMES = 11
-        private const val POST_FACE_CONFIRM_FRAMES = 5
-        private const val MIN_ACTIVE_CAPTURE_MS = 450L
-        private const val MAX_SW_CHECKS = 2
+        private const val PROBE_TIMEOUT_MS = 850L
+        private const val MIN_AE_FRAMES = 2
+        private const val AE_WARMUP_FALLBACK_FRAMES = 3
+        private const val PASS2_FRAME_DELTA = 2
+        private const val RESCUE_FRAME_DELTA = 3
+        private const val MIN_YUNET_CHECKS_TO_CONFIRM = 2
+        private const val MAX_YUNET_CHECKS = 3
+        private const val MIN_ACTIVE_CAPTURE_MS = 140L
+
+        private const val SHADOW_LIFT_MEAN_Y = 130f
+        private const val YUNET_HIGH_SCORE = 0.58f
+        private const val YUNET_SOFT_SCORE = 0.46f
+        private const val YUNET_DISJOINT_HIGH_SCORE = 0.55f
+
         private const val MAX_SW_FACES = 4
         private const val SW_TARGET_LONG_EDGE = 1024
         private const val SW_HIGH_CONFIDENCE = 0.40f

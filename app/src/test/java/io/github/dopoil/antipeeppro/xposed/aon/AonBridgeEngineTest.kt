@@ -4,6 +4,7 @@ import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
 import io.github.dopoil.antipeeppro.config.ConfigSnapshot
+import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -210,12 +211,14 @@ class AonBridgeEngineTest {
         scheduler.drainNow()
         assertEquals(1, cb.authEvents.size)
 
-        // Quick retry during grace window happens after 300ms (+1000ms)
-        scheduler.advanceBy(300)
+        // Quick retry during grace window happens after 200ms (+900ms)
+        scheduler.advanceBy(199)
+        assertEquals(2, backend.attempts.size)
+        scheduler.advanceBy(1)
         assertEquals(3, backend.attempts.size)
 
         // Fail again at +1250ms (>= 1200ms hideGraceMs) -> must hide with (0, 1, 0)
-        scheduler.advanceBy(250)
+        scheduler.advanceBy(350)
         backend.latest().listener.onFailed()
         scheduler.drainNow()
         assertEquals(
@@ -361,7 +364,7 @@ class AonBridgeEngineTest {
         scheduler.drainNow()
         assertEquals(1, backend.attempts.size)
 
-        // Watchdog fires at 2000ms -> cancels signal, reports hidden (0, 1, 0), schedules retry in 300ms
+        // Watchdog fires at 2000ms -> cancels signal, reports hidden (0, 1, 0), schedules retry in 200ms
         scheduler.advanceBy(2000)
         assertTrue(backend.attempts[0].handle.isCanceled)
         assertEquals(listOf(AuthEvent(0, AonProtocol.AON_RESULT_NOT_OWNER, 0)), cb.authEvents)
@@ -371,14 +374,16 @@ class AonBridgeEngineTest {
         scheduler.drainNow()
         assertTrue(cb.errorEvents.isEmpty())
 
-        // Retry #1 after 300ms
-        scheduler.advanceBy(300)
+        // Retry #1 after 200ms
+        scheduler.advanceBy(199)
+        assertEquals(1, backend.attempts.size)
+        scheduler.advanceBy(1)
         assertEquals(2, backend.attempts.size)
 
-        // Fail #2 -> backoff 600ms
+        // Fail #2 -> backoff 400ms
         backend.latest().listener.onFailed()
         scheduler.drainNow()
-        scheduler.advanceBy(599)
+        scheduler.advanceBy(399)
         assertEquals(2, backend.attempts.size)
         scheduler.advanceBy(1)
         assertEquals(3, backend.attempts.size)
@@ -629,7 +634,19 @@ class AonBridgeEngineTest {
             activeWidth = 3264,
             activeHeight = 2448,
         )
-        assertEquals(MultiFaceGeometry.Dim(1280, 960), chosen)
+        assertEquals(MultiFaceGeometry.Dim(640, 480), chosen)
+        assertEquals(
+            MultiFaceGeometry.Dim(192, 256),
+            MultiFaceGeometry.computeYuNetInputDim(640, 480, rotationCw = 270),
+        )
+        assertEquals(
+            MultiFaceGeometry.Dim(256, 192),
+            MultiFaceGeometry.computeYuNetInputDim(640, 480, rotationCw = 0),
+        )
+        assertEquals(
+            MultiFaceGeometry.Dim(160, 256),
+            MultiFaceGeometry.computeYuNetInputDim(1280, 720, rotationCw = 270),
+        )
     }
 
     @Test
@@ -743,5 +760,261 @@ class AonBridgeEngineTest {
         assertEquals(AppFilterMode.ONLY_SELECTED, snapCorruptLegacy.appFilterMode)
         assertTrue(snapCorruptLegacy.filteredPackages.isEmpty())
         assertFalse(snapCorruptLegacy.shouldProtectHeadsUpPackage("com.android.mms"))
+    }
+
+    @Test
+    fun multiFaceGeometry_yunetFusionDistinguishesSameOwnerFromDisjointBystander() {
+        val ispOwner = MultiFaceGeometry.NormRect(0.30f, 0.45f, 0.70f, 0.85f)
+        val overlappingOwnerHit = MultiFaceGeometry.YuNetNormHit(
+            rect = MultiFaceGeometry.NormRect(0.32f, 0.47f, 0.68f, 0.83f),
+            score = 0.85f,
+        )
+        // Same owner tracked by both ISP and YuNet must NOT trigger multi-face even on repeated passes.
+        val samePersonDecision = MultiFaceGeometry.evaluateFusionPass(
+            hits = listOf(overlappingOwnerHit),
+            ispBoxes = listOf(ispOwner),
+            prevSoftMultiConfirmCount = 0,
+            prevDisjointSoftConfirmCount = 0,
+        )
+        assertEquals(0, samePersonDecision.confirmedMultiFaceCount)
+        assertEquals(1, samePersonDecision.highConfCount)
+
+        // Close owner (ISP) + distant side bystander (YuNet >= 0.55 disjoint) -> immediate 2-face confirmation!
+        val disjointBystanderHit = MultiFaceGeometry.YuNetNormHit(
+            rect = MultiFaceGeometry.NormRect(0.78f, 0.16f, 0.90f, 0.30f),
+            score = 0.57f,
+        )
+        val disjointDecision = MultiFaceGeometry.evaluateFusionPass(
+            hits = listOf(overlappingOwnerHit, disjointBystanderHit),
+            ispBoxes = listOf(ispOwner),
+            prevSoftMultiConfirmCount = 0,
+            prevDisjointSoftConfirmCount = 0,
+        )
+        assertEquals(2, disjointDecision.confirmedMultiFaceCount)
+
+        // Soft two-frame multi-face confirmation when two soft hits appear consecutively.
+        val softHitB = MultiFaceGeometry.YuNetNormHit(
+            rect = MultiFaceGeometry.NormRect(0.76f, 0.18f, 0.88f, 0.32f),
+            score = 0.49f,
+        )
+        val pass1Soft = MultiFaceGeometry.evaluateFusionPass(
+            hits = listOf(overlappingOwnerHit, softHitB),
+            ispBoxes = emptyList(),
+            prevSoftMultiConfirmCount = 0,
+            prevDisjointSoftConfirmCount = 0,
+        )
+        assertEquals(0, pass1Soft.confirmedMultiFaceCount)
+        assertEquals(1, pass1Soft.nextSoftMultiConfirmCount)
+
+        val pass2Soft = MultiFaceGeometry.evaluateFusionPass(
+            hits = listOf(overlappingOwnerHit, softHitB),
+            ispBoxes = emptyList(),
+            prevSoftMultiConfirmCount = pass1Soft.nextSoftMultiConfirmCount,
+            prevDisjointSoftConfirmCount = pass1Soft.nextDisjointSoftConfirmCount,
+        )
+        assertEquals(2, pass2Soft.confirmedMultiFaceCount)
+    }
+
+    @Test
+    fun multiFaceStrategy_wireParsingAndConfigFromPrefs() {
+        assertEquals(MultiFaceStrategy.STRICT, MultiFaceStrategy.fromWire(null))
+        assertEquals(MultiFaceStrategy.STRICT, MultiFaceStrategy.fromWire("unknown"))
+        assertEquals(MultiFaceStrategy.STRICT, MultiFaceStrategy.fromWire("strict"))
+        assertEquals(MultiFaceStrategy.FAST_OPTIMISTIC, MultiFaceStrategy.fromWire("fast_optimistic"))
+
+        val backing = mutableMapOf<String, Any?>(
+            AntiPeepConfig.KEY_MULTI_FACE_ENABLED to true,
+            AntiPeepConfig.KEY_MULTI_FACE_STRATEGY to MultiFaceStrategy.FAST_OPTIMISTIC.wireValue,
+        )
+        val fakePrefs = object : android.content.SharedPreferences {
+            override fun getAll(): MutableMap<String, *> = backing
+            override fun getString(key: String?, defValue: String?): String? =
+                (backing[key] as? String) ?: defValue
+            @Suppress("UNCHECKED_CAST")
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+                (backing[key] as? MutableSet<String>) ?: defValues
+            override fun getInt(key: String?, defValue: Int): Int = (backing[key] as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long = (backing[key] as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float = (backing[key] as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean = (backing[key] as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = backing.containsKey(key)
+            override fun edit(): android.content.SharedPreferences.Editor = throw UnsupportedOperationException()
+            override fun registerOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        }
+        val snap = AntiPeepConfig.from(fakePrefs)
+        assertTrue(snap.multiFaceEnabled)
+        assertEquals(MultiFaceStrategy.FAST_OPTIMISTIC, snap.multiFaceStrategy)
+    }
+
+    @Test
+    fun multiFace_fastOptimisticUnlocksImmediatelyThenHidesWithoutFlashingOnSubsequentCycles() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val probe = FakeMultiFaceProbe()
+        val cfg = ConfigSnapshot(
+            multiFaceEnabled = true,
+            multiFaceStrategy = MultiFaceStrategy.FAST_OPTIMISTIC,
+            recheckIntervalMs = 600,
+        )
+        val engine = newEngine(scheduler, backend, probe) { cfg }
+        val cb1 = RecordingCallback()
+
+        // Cycle 1: 2D succeeds -> IMMEDIATELY unlocks (1, 0, 0) BEFORE Camera2 probe opens!
+        engine.startSession("fast1", cb1, 0, "com.android.systemui")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.drainNow()
+        assertEquals(0, probe.calls.size)
+        assertEquals(listOf(AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0)), cb1.authEvents)
+
+        // Probe runs after 50ms -> detects peeper -> hides immediately!
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(1, probe.calls.size)
+        probe.latest().onResult(MultiFaceResult.MultiFaceDetected(2))
+        scheduler.drainNow()
+        assertEquals(
+            listOf(
+                AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0),
+                AuthEvent(2, AonProtocol.AON_RESULT_NOT_OWNER, 0),
+            ),
+            cb1.authEvents,
+        )
+
+        // Back-to-back session arrives 200ms later (< 3000ms recent peeper window): must NOT flash unlock!
+        engine.cancelSession("fast1")
+        scheduler.advanceBy(200)
+        val cb2 = RecordingCallback()
+        engine.startSession("fast2", cb2, 0, "com.android.systemui")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.drainNow()
+        assertTrue(cb2.authEvents.isEmpty())
+
+        // Once SingleOrNoFace arrives, cb2 unlocks cleanly and resets recent-peeper guard.
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        probe.latest().onResult(MultiFaceResult.SingleOrNoFace(1))
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0)), cb2.authEvents)
+    }
+
+    @Test
+    fun multiFace_fastOptimisticSecondClientJoiningDuringProbeGetsUnlockedOnSingleFace() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val probe = FakeMultiFaceProbe()
+        val cfg = ConfigSnapshot(
+            multiFaceEnabled = true,
+            multiFaceStrategy = MultiFaceStrategy.FAST_OPTIMISTIC,
+            recheckIntervalMs = 600,
+        )
+        val engine = newEngine(scheduler, backend, probe) { cfg }
+        val cb1 = RecordingCallback()
+        val cb2 = RecordingCallback()
+
+        engine.startSession("s1", cb1, 0, "com.vivo.browser")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, 0, 0)), cb1.authEvents)
+
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(1, probe.calls.size)
+
+        // Second client joins mid-probe (UNKNOWN state)
+        engine.startSession("s2", cb2, 0, "com.android.systemui")
+        scheduler.drainNow()
+        assertTrue(cb2.authEvents.isEmpty())
+
+        // Probe completes SingleOrNoFace -> cb1 is NOT duplicated, cb2 IS unlocked!
+        probe.latest().onResult(MultiFaceResult.SingleOrNoFace(1))
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, 0, 0)), cb1.authEvents)
+        assertEquals(listOf(AuthEvent(1, 0, 0)), cb2.authEvents)
+    }
+
+    @Test
+    fun multiFace_cameraBusyRetriesOnceAfter60msAndRecovers() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val probe = FakeMultiFaceProbe()
+        val cfg = ConfigSnapshot(
+            multiFaceEnabled = true,
+            multiFaceStrategy = MultiFaceStrategy.STRICT,
+            recheckIntervalMs = 600,
+        )
+        val engine = newEngine(scheduler, backend, probe) { cfg }
+        val cb = RecordingCallback()
+
+        engine.startSession("busy1", cb, 0, "com.android.systemui")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(1, probe.calls.size)
+
+        // First open returns retryable CAMERA_IN_USE -> no fallback yet, waits 60ms and retries once!
+        probe.latest().onResult(MultiFaceResult.Unavailable("camera_access_4", isRetryableBusy = true))
+        scheduler.drainNow()
+        assertTrue(cb.authEvents.isEmpty())
+
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_CAMERA_BUSY_RETRY_DELAY_MS - 1)
+        assertEquals(1, probe.calls.size)
+        scheduler.advanceBy(1)
+        assertEquals(2, probe.calls.size)
+
+        // Retry detects peeper -> hides immediately!
+        probe.latest().onResult(MultiFaceResult.MultiFaceDetected(2))
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(2, AonProtocol.AON_RESULT_NOT_OWNER, 0)), cb.authEvents)
+    }
+
+    @Test
+    fun multiFace_cameraBusyRetryFailureFallsBackAndEntersCooldown() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val probe = FakeMultiFaceProbe()
+        val cfg = ConfigSnapshot(
+            multiFaceEnabled = true,
+            multiFaceStrategy = MultiFaceStrategy.STRICT,
+            recheckIntervalMs = 600,
+        )
+        val engine = newEngine(scheduler, backend, probe) { cfg }
+        val cb = RecordingCallback()
+
+        engine.startSession("busy2", cb, 0, "com.vivo.browser")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(1, probe.calls.size)
+
+        // First busy -> schedules 60ms retry
+        probe.latest().onResult(MultiFaceResult.Unavailable("camera_access_4", isRetryableBusy = true))
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_CAMERA_BUSY_RETRY_DELAY_MS)
+        assertEquals(2, probe.calls.size)
+
+        // Second busy on retry -> does NOT retry a 3rd time; falls back to verified and enters 10s cooldown
+        probe.latest().onResult(MultiFaceResult.Unavailable("camera_access_4", isRetryableBusy = true))
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0)), cb.authEvents)
+
+        scheduler.advanceBy(600)
+        backend.latest().listener.onSucceeded()
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(2, probe.calls.size)
+    }
+
+    @Test
+    fun computeRetryDelayMs_usesFast200Then400BackoffAndRespectsCap() {
+        val defaultCfg = ConfigSnapshot(backoffMaxMs = 1000)
+        assertEquals(200L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 1, inGraceWindow = true, config = defaultCfg))
+        assertEquals(200L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 3, inGraceWindow = true, config = defaultCfg))
+        assertEquals(200L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 1, inGraceWindow = false, config = defaultCfg))
+        assertEquals(400L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 2, inGraceWindow = false, config = defaultCfg))
+        assertEquals(1000L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 3, inGraceWindow = false, config = defaultCfg))
+
+        val tightCfg = ConfigSnapshot(backoffMaxMs = 400)
+        assertEquals(200L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 1, inGraceWindow = false, config = tightCfg))
+        assertEquals(400L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 2, inGraceWindow = false, config = tightCfg))
+        assertEquals(400L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 5, inGraceWindow = false, config = tightCfg))
     }
 }

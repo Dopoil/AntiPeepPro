@@ -3,6 +3,7 @@ package io.github.dopoil.antipeeppro.xposed.aon
 import android.os.Handler
 import android.os.SystemClock
 import io.github.dopoil.antipeeppro.config.ConfigSnapshot
+import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import io.github.dopoil.antipeeppro.xposed.ModuleLog
 
 interface ScheduledTask {
@@ -105,7 +106,9 @@ class AonBridgeEngine(
     private var activeMultiFaceHandle: CancelHandle? = null
     private var activeMultiFaceProbeId: Long = -1L
     private var activeMultiFaceUserId: Int = -1
+    private var activeMultiFaceRetried: Boolean = false
     private var multiFaceCooldownUntilMs: Long = 0L
+    private var lastMultiFaceDetectedAtMs: Long = 0L
 
     fun hasEnrolledFaces(userId: Int): Boolean {
         return backend.hasEnrolledFaces(userId)
@@ -363,11 +366,40 @@ class AonBridgeEngine(
             return
         }
 
-        // Time-sliced Phase 4: wait briefly for Face HAL to release front camera, then run ISP face count.
+        if (cfg.multiFaceStrategy == MultiFaceStrategy.FAST_OPTIMISTIC) {
+            val peeperRecentlyActive = (lastMultiFaceDetectedAtMs > 0L &&
+                now - lastMultiFaceDetectedAtMs < AonProtocol.MULTI_FACE_RECENT_PEEPER_WINDOW_MS) ||
+                sessions.values.any { it.effectiveUserId == attempt.userId && it.reportedState == ReportedState.HIDDEN }
+            if (!peeperRecentlyActive) {
+                deliverOptimisticVerified(attempt.userId, now)
+                if (sessions.isEmpty()) {
+                    stopIfIdle()
+                    return
+                }
+            }
+        }
+
+        // Time-sliced Phase 4: wait briefly for Face HAL to release front camera, then run YuNet+ISP count.
         val probeId = ++nextAttemptId
         activeMultiFaceProbeId = probeId
         activeMultiFaceUserId = attempt.userId
-        multiFaceGapTask = scheduler.postDelayed(AonProtocol.MULTI_FACE_RELEASE_GAP_MS) {
+        activeMultiFaceRetried = false
+        scheduleMultiFaceProbeLaunch(
+            probeId = probeId,
+            userId = attempt.userId,
+            probe = probe,
+            delayMs = AonProtocol.MULTI_FACE_RELEASE_GAP_MS,
+        )
+    }
+
+    private fun scheduleMultiFaceProbeLaunch(
+        probeId: Long,
+        userId: Int,
+        probe: MultiFaceProbe,
+        delayMs: Long,
+    ) {
+        multiFaceGapTask?.cancel()
+        multiFaceGapTask = scheduler.postDelayed(delayMs) {
             multiFaceGapTask = null
             if (activeMultiFaceProbeId != probeId) return@postDelayed
             if (sessions.isEmpty()) {
@@ -381,34 +413,85 @@ class AonBridgeEngine(
             if (!configProvider().multiFaceEnabled) {
                 activeMultiFaceProbeId = -1L
                 activeMultiFaceUserId = -1
-                completeOwnerVerified(attempt.userId, faceCount = 1)
+                activeMultiFaceRetried = false
+                completeOwnerVerified(userId, faceCount = 1)
                 return@postDelayed
             }
 
             activeMultiFaceHandle = probe.probe { result ->
-                scheduler.post { onMultiFaceProbeResult(probeId, attempt.userId, result) }
+                scheduler.post { onMultiFaceProbeResult(probeId, userId, result) }
             }
         }
     }
 
+    private fun deliverOptimisticVerified(userId: Int, now: Long) {
+        consecutiveFailures = 0
+        consecutivePreemptions = 0
+        lastGlobalSuccessUserId = userId
+        lastGlobalSuccessAtMs = now
+
+        val deadTokens = mutableListOf<Any>()
+        for (session in sessions.values) {
+            if (session.effectiveUserId != userId) continue
+            session.hasSucceeded = true
+            session.lastSuccessAtMs = now
+            if (session.reportedState != ReportedState.VERIFIED) {
+                if (deliverAuth(session, faceCount = 1, result = AonProtocol.AON_RESULT_VERIFIED)) {
+                    session.reportedState = ReportedState.VERIFIED
+                } else {
+                    deadTokens += session.token
+                }
+            }
+        }
+        deadTokens.forEach { removeSession(it) }
+    }
+
     private fun onMultiFaceProbeResult(probeId: Long, userId: Int, result: MultiFaceResult) {
         if (activeMultiFaceProbeId != probeId) return
-        activeMultiFaceProbeId = -1L
-        activeMultiFaceUserId = -1
         activeMultiFaceHandle = null
 
         if (sessions.isEmpty()) {
+            activeMultiFaceProbeId = -1L
+            activeMultiFaceUserId = -1
+            activeMultiFaceRetried = false
             stopIfIdle()
             return
         }
         if (!backend.isInteractive()) {
+            activeMultiFaceProbeId = -1L
+            activeMultiFaceUserId = -1
+            activeMultiFaceRetried = false
             abortAllSessionsWithError(AonProtocol.ERROR_CANCELED)
             return
         }
 
+        if (result is MultiFaceResult.Unavailable && result.isRetryableBusy && !activeMultiFaceRetried) {
+            val cfg = configProvider()
+            val probe = multiFaceProbe
+            if (cfg.multiFaceEnabled && probe != null) {
+                activeMultiFaceRetried = true
+                logger.d(
+                    "Multi-face probe camera busy (${result.reason}); retrying once after " +
+                        "${AonProtocol.MULTI_FACE_CAMERA_BUSY_RETRY_DELAY_MS}ms"
+                )
+                scheduleMultiFaceProbeLaunch(
+                    probeId = probeId,
+                    userId = userId,
+                    probe = probe,
+                    delayMs = AonProtocol.MULTI_FACE_CAMERA_BUSY_RETRY_DELAY_MS,
+                )
+                return
+            }
+        }
+
+        activeMultiFaceProbeId = -1L
+        activeMultiFaceUserId = -1
+        activeMultiFaceRetried = false
+
         when (result) {
             is MultiFaceResult.MultiFaceDetected -> {
                 logger.d("Multi-face peeping detected (faces=${result.faceCount}); hiding immediately")
+                lastMultiFaceDetectedAtMs = scheduler.nowMs()
                 consecutiveFailures = 0
                 consecutivePreemptions = 0
                 lastGlobalSuccessAtMs = 0L
@@ -454,6 +537,7 @@ class AonBridgeEngine(
     private fun completeOwnerVerified(userId: Int, faceCount: Int) {
         val now = scheduler.nowMs()
         val cfg = configProvider()
+        lastMultiFaceDetectedAtMs = 0L
         consecutiveFailures = 0
         consecutivePreemptions = 0
         lastGlobalSuccessUserId = userId
@@ -669,6 +753,7 @@ class AonBridgeEngine(
         activeMultiFaceHandle = null
         activeMultiFaceProbeId = -1L
         activeMultiFaceUserId = -1
+        activeMultiFaceRetried = false
     }
 
     private fun cancelPollTimer() {
