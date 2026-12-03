@@ -37,12 +37,25 @@ enum class MultiFaceStrategy(val wireValue: String) {
     }
 }
 
+enum class LockscreenRevealMode(val wireValue: String) {
+    ONCE_UNTIL_SCREEN_OFF("once"),
+    CONTINUOUS_GUARD("continuous");
+
+    companion object {
+        fun fromWire(value: String?): LockscreenRevealMode {
+            return entries.firstOrNull { it.wireValue == value } ?: ONCE_UNTIL_SCREEN_OFF
+        }
+    }
+}
+
 data class ConfigSnapshot(
     val masterEnabled: Boolean = AntiPeepConfig.DEFAULT_MASTER_ENABLED,
     val backendMode: AonBackendMode = AonBackendMode.AUTO,
     val headsUpEnabled: Boolean = AntiPeepConfig.DEFAULT_HEADS_UP_ENABLED,
     val headsCallEnabled: Boolean = AntiPeepConfig.DEFAULT_HEADS_CALL_ENABLED,
     val browserEnabled: Boolean = AntiPeepConfig.DEFAULT_BROWSER_ENABLED,
+    val lockscreenRevealEnabled: Boolean = AntiPeepConfig.DEFAULT_LOCKSCREEN_REVEAL_ENABLED,
+    val lockscreenRevealMode: LockscreenRevealMode = LockscreenRevealMode.ONCE_UNTIL_SCREEN_OFF,
     val recheckIntervalMs: Int = AntiPeepConfig.DEFAULT_RECHECK_INTERVAL_MS,
     val backoffMaxMs: Int = AntiPeepConfig.DEFAULT_BACKOFF_MAX_MS,
     val hideGraceMs: Int = AntiPeepConfig.DEFAULT_HIDE_GRACE_MS,
@@ -62,6 +75,16 @@ data class ConfigSnapshot(
             AppFilterMode.EXCLUDE_SELECTED -> packageName !in filteredPackages
         }
     }
+
+    fun shouldProtectLockscreenPackage(packageName: String?): Boolean {
+        if (!masterEnabled || !lockscreenRevealEnabled) return false
+        if (packageName.isNullOrBlank()) return appFilterMode != AppFilterMode.ONLY_SELECTED
+        return when (appFilterMode) {
+            AppFilterMode.ALL -> true
+            AppFilterMode.ONLY_SELECTED -> packageName in filteredPackages
+            AppFilterMode.EXCLUDE_SELECTED -> packageName !in filteredPackages
+        }
+    }
 }
 
 object AntiPeepConfig {
@@ -72,6 +95,8 @@ object AntiPeepConfig {
     const val KEY_HEADS_UP_ENABLED = "heads_up_enabled"
     const val KEY_HEADS_CALL_ENABLED = "heads_call_enabled"
     const val KEY_BROWSER_ENABLED = "browser_enabled"
+    const val KEY_LOCKSCREEN_REVEAL_ENABLED = "lockscreen_reveal_enabled"
+    const val KEY_LOCKSCREEN_REVEAL_MODE = "lockscreen_reveal_mode"
     const val KEY_RECHECK_INTERVAL_MS = "recheck_interval_ms"
     const val KEY_BACKOFF_MAX_MS = "backoff_max_ms"
     const val KEY_HIDE_GRACE_MS = "hide_grace_ms"
@@ -95,6 +120,7 @@ object AntiPeepConfig {
     const val DEFAULT_HEADS_UP_ENABLED = true
     const val DEFAULT_HEADS_CALL_ENABLED = true
     const val DEFAULT_BROWSER_ENABLED = true
+    const val DEFAULT_LOCKSCREEN_REVEAL_ENABLED = false
     const val DEFAULT_RECHECK_INTERVAL_MS = 600
     const val DEFAULT_BACKOFF_MAX_MS = 1000
     const val DEFAULT_HIDE_GRACE_MS = 1200
@@ -168,6 +194,10 @@ object AntiPeepConfig {
             headsUpEnabled = safeBool(KEY_HEADS_UP_ENABLED, DEFAULT_HEADS_UP_ENABLED),
             headsCallEnabled = safeBool(KEY_HEADS_CALL_ENABLED, DEFAULT_HEADS_CALL_ENABLED),
             browserEnabled = safeBool(KEY_BROWSER_ENABLED, DEFAULT_BROWSER_ENABLED),
+            lockscreenRevealEnabled = safeBool(KEY_LOCKSCREEN_REVEAL_ENABLED, DEFAULT_LOCKSCREEN_REVEAL_ENABLED),
+            lockscreenRevealMode = LockscreenRevealMode.fromWire(
+                safeString(KEY_LOCKSCREEN_REVEAL_MODE, LockscreenRevealMode.ONCE_UNTIL_SCREEN_OFF.wireValue)
+            ),
             recheckIntervalMs = recheck,
             backoffMaxMs = backoffMax,
             hideGraceMs = hideGrace,

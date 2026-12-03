@@ -113,6 +113,8 @@ object SystemUiHooks : ScopeHookHandler {
         attempted += fallbackRes.attempted
         succeeded += fallbackRes.succeeded
 
+        LockscreenNotificationRevealController.install(classLoader, registry)
+
         if (gateHooksInstalled.get() == 0 && fallbackHooksInstalled.get() == 0) {
             if (wrapperRes.attempted == 0 && fallbackRes.attempted == 0) {
                 attempted++
@@ -124,7 +126,8 @@ object SystemUiHooks : ScopeHookHandler {
             "[systemui] ready: ${RemoteConfigClient.diagnosticSummary()} " +
                 "gateHooks=${gateHooksInstalled.get()} " +
                 "fallbackHooks=${fallbackHooksInstalled.get()} " +
-                "trackerHooks=${trackerHooksInstalled.get()}"
+                "trackerHooks=${trackerHooksInstalled.get()} " +
+                "lockscreenHooks=${LockscreenNotificationRevealController.installedHookCount}"
         )
 
         return HookReport(scope, attempted, succeeded, failed)
@@ -138,13 +141,15 @@ object SystemUiHooks : ScopeHookHandler {
     ) {
         if (gateHooksInstalled.get() > 0 &&
             trackerHooksInstalled.get() > 0 &&
-            fallbackHooksInstalled.get() > 0
+            fallbackHooksInstalled.get() > 0 &&
+            LockscreenNotificationRevealController.hasAllCoreHooks
         ) {
             return
         }
         val beforeGate = gateHooksInstalled.get()
         val beforeFallback = fallbackHooksInstalled.get()
         val beforeTracker = trackerHooksInstalled.get()
+        val beforeLockscreen = LockscreenNotificationRevealController.installedHookCount
 
         if (beforeGate == 0) {
             installWrapperHooks(classLoader, registry)
@@ -155,16 +160,21 @@ object SystemUiHooks : ScopeHookHandler {
         if (beforeFallback == 0) {
             installFallbackProxyHooks(classLoader, registry)
         }
+        if (!LockscreenNotificationRevealController.hasAllCoreHooks) {
+            LockscreenNotificationRevealController.install(classLoader, registry)
+        }
 
         if (gateHooksInstalled.get() != beforeGate ||
             fallbackHooksInstalled.get() != beforeFallback ||
-            trackerHooksInstalled.get() != beforeTracker
+            trackerHooksInstalled.get() != beforeTracker ||
+            LockscreenNotificationRevealController.installedHookCount != beforeLockscreen
         ) {
             ModuleLog.i(
                 "[systemui] supplemental pkg=$packageName: " +
                     "gateHooks=${gateHooksInstalled.get()} " +
                     "fallbackHooks=${fallbackHooksInstalled.get()} " +
-                    "trackerHooks=${trackerHooksInstalled.get()}"
+                    "trackerHooks=${trackerHooksInstalled.get()} " +
+                    "lockscreenHooks=${LockscreenNotificationRevealController.installedHookCount}"
             )
         }
     }
@@ -335,6 +345,7 @@ object SystemUiHooks : ScopeHookHandler {
                             if (!SystemUiAonFallback.isOngoingNotificationArg(args)) {
                                 NotificationPackageExtractor.extractFromArgs(args)?.let { pkg ->
                                     tracker.recordNotification(pkg, HeadsUpFilterTracker.Source.NOTIFICATION_POSTED)
+                                    LockscreenNotificationRevealController.onNotificationPosted(pkg)
                                 }
                             }
                             chain.proceed()
@@ -369,6 +380,11 @@ object SystemUiHooks : ScopeHookHandler {
                     method,
                     hookId,
                     XposedInterface.Hooker { chain ->
+                        if (LockscreenNotificationRevealController.isCallingAuthOnCurrentThread() ||
+                            LockscreenNotificationRevealController.isLockscreenAuthActive()
+                        ) {
+                            return@Hooker chain.proceed()
+                        }
                         val args = chain.args.toTypedArray()
                         val cfg = RemoteConfigClient.currentFresh()
                         val activeMgrPkg = resolveActiveHeadsUpManagerPackage(registry)

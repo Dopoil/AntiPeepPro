@@ -45,6 +45,8 @@ object NotificationPackageExtractor {
 
     private val ENTRY_METHOD_NAMES = setOf(
         "getEntry",
+        "getEntryAdapter",
+        "getEntryLegacy",
         "requireEntry",
         "getNotificationEntry",
     )
@@ -55,7 +57,7 @@ object NotificationPackageExtractor {
     )
 
     private val SBN_FIELD_NAMES = setOf("mSbn", "sbn")
-    private val ENTRY_FIELD_NAMES = setOf("mEntry", "entry", "mNotificationEntry")
+    private val ENTRY_FIELD_NAMES = setOf("mEntry", "mEntryAdapter", "entryAdapter", "entry", "mNotificationEntry")
     private val PACKAGE_FIELD_NAMES = setOf("mPackageName", "packageName", "pkg")
     private val KEY_FIELD_NAMES = setOf("mKey", "key")
 
@@ -119,6 +121,8 @@ object NotificationPackageExtractor {
     fun isValidPackageName(candidate: String?): Boolean {
         if (candidate.isNullOrBlank()) return false
         val trimmed = candidate.trim()
+        // Android framework / system_server notifications use the dotless package name "android".
+        if (trimmed == "android") return true
         if (trimmed.length !in 3..160) return false
         if (!trimmed.contains('.')) return false
         if (trimmed.startsWith('.') || trimmed.endsWith('.') || trimmed.contains("..")) return false

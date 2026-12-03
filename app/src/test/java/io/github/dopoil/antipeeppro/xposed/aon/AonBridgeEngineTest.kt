@@ -1017,4 +1017,78 @@ class AonBridgeEngineTest {
         assertEquals(400L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 2, inGraceWindow = false, config = tightCfg))
         assertEquals(400L, AonProtocol.computeRetryDelayMs(consecutiveFailures = 5, inGraceWindow = false, config = tightCfg))
     }
+
+    @Test
+    fun presenceRecheck_usesTightWatchdogAndBypassesGraceOnTimeout() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val cfg = ConfigSnapshot(
+            recheckIntervalMs = 600,
+            initialTimeoutMs = 2500,
+            hideGraceMs = 2000,
+            backoffMaxMs = 1000,
+        )
+        val engine = newEngine(scheduler, backend) { cfg }
+        val cb = RecordingCallback()
+
+        // 1. Initial recognition still honors full initialTimeoutMs (2500ms)
+        engine.startSession("lockscreen-token", cb, userId = 0, opPackageName = "com.android.systemui")
+        scheduler.advanceBy(1200)
+        assertEquals(1, backend.attempts.size)
+        assertFalse(backend.latest().handle.isCanceled)
+
+        // Owner verifies at +1200ms -> revealed
+        backend.latest().listener.onSucceeded()
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0)), cb.authEvents)
+
+        // 2. Presence recheck starts after 600ms; owner leaves frame -> times out at RECHECK_ATTEMPT_TIMEOUT_MS
+        //    (NOT 2500ms) and immediately hides even though < 2000ms hideGraceMs!
+        scheduler.advanceBy(600)
+        assertEquals(2, backend.attempts.size)
+
+        scheduler.advanceBy(AonProtocol.RECHECK_ATTEMPT_TIMEOUT_MS - 1)
+        assertEquals(1, cb.authEvents.size)
+
+        scheduler.advanceBy(1)
+        assertTrue(backend.latest().handle.isCanceled)
+        assertEquals(
+            listOf(
+                AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0),
+                AuthEvent(0, AonProtocol.AON_RESULT_NOT_OWNER, 0),
+            ),
+            cb.authEvents,
+        )
+    }
+
+    @Test
+    fun multiFace_zeroFacesObservedAcceleratesNextPollWithoutFalseHide() {
+        val scheduler = FakeScheduler()
+        val backend = FakeBackend()
+        val probe = FakeMultiFaceProbe()
+        val cfg = ConfigSnapshot(
+            multiFaceEnabled = true,
+            recheckIntervalMs = 600,
+            hideGraceMs = 2000,
+        )
+        val engine = newEngine(scheduler, backend, probe) { cfg }
+        val cb = RecordingCallback()
+
+        engine.startSession("mf-zero", cb, userId = 0, opPackageName = "com.android.systemui")
+        scheduler.drainNow()
+        backend.latest().listener.onSucceeded()
+        scheduler.advanceBy(AonProtocol.MULTI_FACE_RELEASE_GAP_MS)
+        assertEquals(1, probe.calls.size)
+
+        // YuNet observes 0 faces mid-session (owner may have just turned away):
+        // keeps owner verified (no false-hide flicker) but polls again after RECHECK_NO_FACE_FAST_POLL_MS!
+        probe.latest().onResult(MultiFaceResult.SingleOrNoFace(0))
+        scheduler.drainNow()
+        assertEquals(listOf(AuthEvent(1, AonProtocol.AON_RESULT_VERIFIED, 0)), cb.authEvents)
+
+        scheduler.advanceBy(AonProtocol.RECHECK_NO_FACE_FAST_POLL_MS - 1)
+        assertEquals(1, backend.attempts.size)
+        scheduler.advanceBy(1)
+        assertEquals(2, backend.attempts.size)
+    }
 }

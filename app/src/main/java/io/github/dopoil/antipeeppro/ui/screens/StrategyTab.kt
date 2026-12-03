@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FilterAlt
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
+import io.github.dopoil.antipeeppro.config.LockscreenRevealMode
 import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import io.github.dopoil.antipeeppro.ui.AppListRepository
 import io.github.dopoil.antipeeppro.ui.ServiceUiState
@@ -242,10 +244,113 @@ fun StrategyTab(
             }
         }
 
+        item(key = "lockscreen_reveal") {
+            SectionCard(
+                title = "锁屏注视展开通知",
+                subtitle = "不解锁手机，仅靠面部识别展开锁屏通知详情 · 自动联动下方分应用过滤名单，严格避开应用锁",
+                icon = Icons.Rounded.ScreenLockPortrait,
+                trailing = {
+                    StatusPill(
+                        text = when {
+                            diag.systemFaceUnlockEnabled -> "已自动避让"
+                            cfg.lockscreenRevealEnabled -> "已开启"
+                            else -> "未开启"
+                        },
+                        containerColor = when {
+                            diag.systemFaceUnlockEnabled -> MaterialTheme.colorScheme.secondaryContainer
+                            cfg.lockscreenRevealEnabled -> MaterialTheme.colorScheme.tertiaryContainer
+                            else -> MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                        contentColor = when {
+                            diag.systemFaceUnlockEnabled -> MaterialTheme.colorScheme.onSecondaryContainer
+                            cfg.lockscreenRevealEnabled -> MaterialTheme.colorScheme.onTertiaryContainer
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                },
+            ) {
+                SettingSwitchRow(
+                    title = "启用锁屏注视展开",
+                    subtitle = "空锁屏 0 唤醒 · 息屏立即隐藏 · 5 秒未见机主自动休眠释放前摄",
+                    icon = Icons.Rounded.ScreenLockPortrait,
+                    checked = cfg.lockscreenRevealEnabled,
+                    enabled = editable && cfg.masterEnabled,
+                    onCheckedChange = {
+                        XposedServiceManager.updateBool(AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_ENABLED, it)
+                    },
+                )
+
+                if (diag.systemFaceUnlockEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                    ) {
+                        Text(
+                            text = "检测到系统已开启「面部用于解锁」，为防止与系统锁屏抢占前摄，本功能将自动避让。如需仅展开通知而不解锁手机，请在系统「指纹、面部与密码 → 面部」中关闭「用于解锁」并保留已录入面部数据。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = cfg.lockscreenRevealEnabled) {
+                    Column {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 10.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                        Text(
+                            text = "展开保持模式",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        val revealModes = listOf(
+                            LockscreenRevealMode.ONCE_UNTIL_SCREEN_OFF to "省电单次",
+                            LockscreenRevealMode.CONTINUOUS_GUARD to "持续防偷窥",
+                        )
+                        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                            revealModes.forEachIndexed { index, (mode, label) ->
+                                SegmentedButton(
+                                    shape = SegmentedButtonDefaults.itemShape(index = index, count = revealModes.size),
+                                    selected = cfg.lockscreenRevealMode == mode,
+                                    enabled = editable,
+                                    onClick = { XposedServiceManager.updateLockscreenRevealMode(mode) },
+                                    label = { Text(label, maxLines = 1) },
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        ) {
+                            Text(
+                                text = when (cfg.lockscreenRevealMode) {
+                                    LockscreenRevealMode.ONCE_UNTIL_SCREEN_OFF ->
+                                        "推荐默认项：亮屏识别到机主后立刻展开通知详情并马上关闭前摄，保持展开直至息屏或解锁，几乎零额外功耗。"
+                                    LockscreenRevealMode.CONTINUOUS_GUARD ->
+                                        "展开后持续低频复检（可叠加多人脸双检）：机主移开视线或旁人凑近立刻重新隐藏，离开 5 秒后自动休眠释放前摄。"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "app_filter") {
             SectionCard(
-                title = "悬浮通知分应用过滤",
-                subtitle = "按需挑选触发防偷窥的应用，使用白名单仅保护敏感通知更省电",
+                title = "通知分应用过滤（悬浮 + 锁屏）",
+                subtitle = "同时作用于悬浮通知防偷窥与锁屏注视展开；未受保护应用在锁屏下遵循系统原厂详情设置",
                 icon = Icons.Rounded.FilterAlt,
             ) {
                 val filterModes = listOf(
@@ -268,9 +373,9 @@ fun StrategyTab(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     text = when (cfg.appFilterMode) {
-                        AppFilterMode.ALL -> "所有应用的悬浮通知都会触发机主核验（推送频繁时前摄唤醒会略多）。"
-                        AppFilterMode.ONLY_SELECTED -> "仅对勾选的敏感应用（如微信、QQ、短信、银行）启用防偷窥，兼顾隐私与续航。"
-                        AppFilterMode.EXCLUDE_SELECTED -> "除勾选应用外，其余所有应用的悬浮通知都会受防偷窥保护。"
+                        AppFilterMode.ALL -> "所有应用的悬浮通知与锁屏通知都会受防偷窥保护（推送频繁时前摄唤醒会略多）。"
+                        AppFilterMode.ONLY_SELECTED -> "仅对勾选的敏感应用（如微信、QQ、短信、银行）启用防偷窥与锁屏注视展开，兼顾隐私与续航。"
+                        AppFilterMode.EXCLUDE_SELECTED -> "除勾选应用外，其余所有应用的悬浮通知与锁屏通知都会受防偷窥保护。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

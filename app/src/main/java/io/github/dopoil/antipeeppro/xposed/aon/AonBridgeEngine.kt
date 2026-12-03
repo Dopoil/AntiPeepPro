@@ -307,13 +307,13 @@ class AonBridgeEngine(
         val attempt = ActiveAttempt(id = attemptId, userId = targetUserId)
         activeAttempt = attempt
 
-        val hasUnknownSession = sessions.values.any {
-            it.effectiveUserId == targetUserId && it.reportedState == ReportedState.UNKNOWN
-        }
-        val watchdogMs = if (hasUnknownSession) {
-            cfg.initialTimeoutMs.toLong()
+        val userSessions = sessions.values.filter { it.effectiveUserId == targetUserId }
+        val isPresenceRecheck = userSessions.isNotEmpty() &&
+            userSessions.all { it.reportedState == ReportedState.VERIFIED }
+        val watchdogMs = if (isPresenceRecheck) {
+            minOf(cfg.initialTimeoutMs.toLong(), AonProtocol.RECHECK_ATTEMPT_TIMEOUT_MS)
         } else {
-            maxOf(1500L, cfg.initialTimeoutMs.toLong())
+            cfg.initialTimeoutMs.toLong()
         }
 
         cancelTimeoutTimer()
@@ -515,7 +515,16 @@ class AonBridgeEngine(
                 scheduleNextPoll(configProvider().recheckIntervalMs.toLong())
             }
             is MultiFaceResult.SingleOrNoFace -> {
-                completeOwnerVerified(userId, faceCount = 1)
+                val nextPollOverride = if (result.faceCount == 0) {
+                    minOf(configProvider().recheckIntervalMs.toLong(), AonProtocol.RECHECK_NO_FACE_FAST_POLL_MS)
+                } else {
+                    null
+                }
+                completeOwnerVerified(
+                    userId = userId,
+                    faceCount = 1,
+                    nextPollDelayOverrideMs = nextPollOverride,
+                )
             }
             is MultiFaceResult.Unavailable -> {
                 val now = scheduler.nowMs()
@@ -534,7 +543,11 @@ class AonBridgeEngine(
         }
     }
 
-    private fun completeOwnerVerified(userId: Int, faceCount: Int) {
+    private fun completeOwnerVerified(
+        userId: Int,
+        faceCount: Int,
+        nextPollDelayOverrideMs: Long? = null,
+    ) {
         val now = scheduler.nowMs()
         val cfg = configProvider()
         lastMultiFaceDetectedAtMs = 0L
@@ -567,7 +580,7 @@ class AonBridgeEngine(
             return
         }
 
-        scheduleNextPoll(cfg.recheckIntervalMs.toLong())
+        scheduleNextPoll(nextPollDelayOverrideMs ?: cfg.recheckIntervalMs.toLong())
     }
 
     private fun onAttemptFailed(attemptId: Long) {
@@ -661,9 +674,14 @@ class AonBridgeEngine(
         var anyInGraceWindow = false
         val deadTokens = mutableListOf<Any>()
 
+        val isFullTimeout = reason == "watchdog_timeout" || reason == "hal_timeout"
         for (session in sessions.values) {
             if (session.effectiveUserId != userId) continue
-            val inGrace = session.hasSucceeded && (now - session.lastSuccessAtMs < cfg.hideGraceMs)
+            // A full presence-recheck timeout (zero owner match across RECHECK_ATTEMPT_TIMEOUT_MS)
+            // confirms the owner left the frame rather than a momentary blink, so bypass hideGraceMs.
+            val inGrace = !isFullTimeout &&
+                session.hasSucceeded &&
+                (now - session.lastSuccessAtMs < cfg.hideGraceMs)
             if (inGrace) {
                 anyInGraceWindow = true
                 continue

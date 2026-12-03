@@ -51,10 +51,19 @@ object AonProtocol {
     const val MULTI_FACE_BUSY_COOLDOWN_MS = 10_000L
     const val MULTI_FACE_PERMISSION_COOLDOWN_MS = 60_000L
 
+    /** Auto-sleep timeout when lockscreen turns on with no owner face present. */
+    const val LOCKSCREEN_AUTH_TIMEOUT_MS = 5_000L
+
+    /** Tighter watchdog timeout used during presence rechecks after the owner is already verified. */
+    const val RECHECK_ATTEMPT_TIMEOUT_MS = 680L
+
+    /** Accelerated follow-up poll delay when a multi-face probe observes zero faces mid-session. */
+    const val RECHECK_NO_FACE_FAST_POLL_MS = 250L
+
     fun isCallerAllowed(config: ConfigSnapshot, opPackageName: String?): Boolean {
         if (!config.masterEnabled) return false
         return when (opPackageName) {
-            TargetScope.SYSTEM_UI.packageName -> config.headsUpEnabled
+            TargetScope.SYSTEM_UI.packageName -> config.headsUpEnabled || config.lockscreenRevealEnabled
             TargetScope.INCALL_UI.packageName -> config.headsCallEnabled
             TargetScope.BROWSER.packageName -> config.browserEnabled
             else -> true

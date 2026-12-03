@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -49,9 +48,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.dopoil.antipeeppro.BuildConfig
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
-import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.TargetScope
 import io.github.dopoil.antipeeppro.ui.ServiceUiState
 import io.github.dopoil.antipeeppro.ui.XposedServiceManager
@@ -272,7 +271,7 @@ fun DiagnosticsTab(
         item(key = "advanced") {
             SectionCard(
                 title = "调试与维护",
-                subtitle = "问题排查日志、快捷开关与默认参数重置",
+                subtitle = "问题排查日志与默认参数重置",
                 icon = Icons.Rounded.BugReport,
             ) {
                 SettingSwitchRow(
@@ -283,29 +282,6 @@ fun DiagnosticsTab(
                     enabled = editable,
                     onCheckedChange = {
                         XposedServiceManager.updateBool(AntiPeepConfig.KEY_DEBUG_LOG, it)
-                    },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                )
-                val nativeAonHandlesMultiFace =
-                    diag.nativeAonHalDeclared && cfg.backendMode != AonBackendMode.FORCE_2D_FACE
-                SettingSwitchRow(
-                    title = "多人脸防偷窥（2D 桥接双检）",
-                    subtitle = when {
-                        nativeAonHandlesMultiFace ->
-                            "本机当前由原生 AON 硬件直接处理多人脸，本 2D 桥接双检开关仅在无 AON 机型或「强制 2D」模式生效"
-                        diag.frontCameraFaceDetectSupported ->
-                            "已就绪 · 全视野 4:3 前摄 ISP（上限 ${diag.frontCameraMaxFaceCount} 人脸）+ YuNet 端侧 AI 双检，与策略页同步"
-                        else ->
-                            "当前前摄未声明 Camera2 ISP 硬件人脸检测能力"
-                    },
-                    icon = Icons.Rounded.Groups,
-                    checked = cfg.multiFaceEnabled,
-                    enabled = editable && !nativeAonHandlesMultiFace && diag.frontCameraFaceDetectSupported,
-                    onCheckedChange = {
-                        XposedServiceManager.updateBool(AntiPeepConfig.KEY_MULTI_FACE_ENABLED, it)
                     },
                 )
 
@@ -356,12 +332,29 @@ fun DiagnosticsTab(
                     shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
-                    Text(
-                        text = "特别鸣谢原作者 酷安@小芳数码 分享的原始模块创意与思路。本模块已获得原作者授权，由 酷安@Aharon 基于公开规范从零重构，完善 OriginOS 6 适配、自适应 AON/2D 桥接、端侧 YuNet AI 多人脸双检与 Material 3 控制台，遵循 GPL-3.0 协议开源；内置 YuNet 人脸检测模型权重源自 OpenCV Zoo（MIT 协议，详见 THIRD_PARTY_NOTICES.md）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    Column(
                         modifier = Modifier.padding(14.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AboutNoticeBlock(
+                            title = "致谢与授权",
+                            body = "特别鸣谢原作者「酷安 @小芳数码」分享的原始模块创意与思路，本模块已获原作者正式授权。",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        )
+                        AboutNoticeBlock(
+                            title = "项目重构",
+                            body = "由「酷安 @Aharon」基于公开规范从零重构，面向 OriginOS 6 / 7 提供自适应 AON / 2D 桥接、端侧 YuNet AI 多人脸双检、锁屏注视展开与 Material 3 控制台。",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        )
+                        AboutNoticeBlock(
+                            title = "开源与第三方声明",
+                            body = "本项目遵循 GNU GPL v3.0 协议开源；内置 YuNet 人脸检测模型权重源自 OpenCV Zoo（MIT 协议，详见仓库 THIRD_PARTY_NOTICES.md）。",
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(12.dp))
@@ -399,7 +392,7 @@ fun DiagnosticsTab(
             onDismissRequest = { showResetDialog = false },
             title = { Text("恢复默认配置？") },
             text = {
-                Text("将重置识别方案、三功能开关、分应用过滤名单以及 2D 桥接参数为推荐默认值。")
+                Text("将重置识别方案、各场景防护开关、分应用过滤名单以及 2D 桥接参数为推荐默认值。")
             },
             confirmButton = {
                 TextButton(
@@ -416,6 +409,27 @@ fun DiagnosticsTab(
                     Text("取消")
                 }
             },
+        )
+    }
+}
+
+@Composable
+private fun AboutNoticeBlock(
+    title: String,
+    body: String,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            lineHeight = 19.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

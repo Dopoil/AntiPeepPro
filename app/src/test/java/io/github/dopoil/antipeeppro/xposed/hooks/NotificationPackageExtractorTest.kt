@@ -42,6 +42,8 @@ class NotificationPackageExtractorTest {
         @Suppress("unused")
         private val mEntry: Any?,
         private val getterEntry: Any? = null,
+        @Suppress("unused")
+        private val mEntryAdapter: Any? = null,
     ) {
         @Suppress("unused")
         fun getEntry(): Any? = getterEntry
@@ -121,6 +123,13 @@ class NotificationPackageExtractorTest {
         )
         val rowViaField = ExpandableNotificationRow(mEntry = adapterFromKey, getterEntry = null)
         assertEquals("com.tencent.mm", NotificationPackageExtractor.extractFromObject(rowViaField))
+
+        val rowViaAdapterField = ExpandableNotificationRow(
+            mEntry = null,
+            getterEntry = null,
+            mEntryAdapter = adapterFromKey,
+        )
+        assertEquals("com.tencent.mm", NotificationPackageExtractor.extractFromObject(rowViaAdapterField))
     }
 
     @Test
@@ -157,6 +166,15 @@ class NotificationPackageExtractorTest {
         assertNull(NotificationPackageExtractor.parsePackageFromNotificationKey("onlytwo|com.tencent.mm"))
 
         assertTrue(NotificationPackageExtractor.isValidPackageName("com.tencent.mm"))
+        assertTrue(NotificationPackageExtractor.isValidPackageName("android"))
+        assertEquals(
+            "android",
+            NotificationPackageExtractor.parsePackageFromNotificationKey("-1|android|27|null|1000")
+        )
+        assertEquals(
+            "android",
+            NotificationPackageExtractor.extractFromObject(FakeNotificationEntry(mSbn = FakeStatusBarNotification("android")))
+        )
         assertFalse(NotificationPackageExtractor.isValidPackageName("ab"))
         assertFalse(NotificationPackageExtractor.isValidPackageName("nodot"))
         assertFalse(NotificationPackageExtractor.isValidPackageName(".leading.dot"))

@@ -6,11 +6,13 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.os.Build
+import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AonBackendMode
 import io.github.dopoil.antipeeppro.config.AppFilterMode
 import io.github.dopoil.antipeeppro.config.ConfigSnapshot
+import io.github.dopoil.antipeeppro.config.LockscreenRevealMode
 import io.github.dopoil.antipeeppro.config.MultiFaceStrategy
 import io.github.dopoil.antipeeppro.config.TargetScope
 import io.github.libxposed.service.HookedTarget
@@ -35,6 +37,7 @@ data class DeviceDiagnostics(
     val nativeAonHalDeclared: Boolean = false,
     val frontCameraFaceDetectSupported: Boolean = false,
     val frontCameraMaxFaceCount: Int = 0,
+    val systemFaceUnlockEnabled: Boolean = false,
 ) {
     fun effectiveBackendLabel(mode: AonBackendMode): String {
         return when (mode) {
@@ -114,6 +117,7 @@ data class ServiceUiState(
             )
             appendLine("后端模式: ${cfg.backendMode.wireValue} (${diag.effectiveBackendLabel(cfg.backendMode)})")
             appendLine("多人脸防偷窥 (ISP + YuNet AI): enabled=${cfg.multiFaceEnabled}, strategy=${cfg.multiFaceStrategy.wireValue}")
+            appendLine("锁屏注视展开: enabled=${cfg.lockscreenRevealEnabled}, mode=${cfg.lockscreenRevealMode.wireValue}, sysFaceUnlock=${diag.systemFaceUnlockEnabled}")
             appendLine("模块开关: master=${cfg.masterEnabled}, headsUp=${cfg.headsUpEnabled}, headsCall=${cfg.headsCallEnabled}, browser=${cfg.browserEnabled}")
             appendLine("应用过滤: mode=${cfg.appFilterMode.wireValue}, count=${cfg.filteredPackages.size}")
             appendLine("桥接参数: recheck=${cfg.recheckIntervalMs}ms, backoffMax=${cfg.backoffMaxMs}ms, hideGrace=${cfg.hideGraceMs}ms, initTimeout=${cfg.initialTimeoutMs}ms")
@@ -213,6 +217,7 @@ object XposedServiceManager {
                     AntiPeepConfig.KEY_HEADS_UP_ENABLED -> cfg.copy(headsUpEnabled = value)
                     AntiPeepConfig.KEY_HEADS_CALL_ENABLED -> cfg.copy(headsCallEnabled = value)
                     AntiPeepConfig.KEY_BROWSER_ENABLED -> cfg.copy(browserEnabled = value)
+                    AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_ENABLED -> cfg.copy(lockscreenRevealEnabled = value)
                     AntiPeepConfig.KEY_MULTI_FACE_ENABLED -> cfg.copy(multiFaceEnabled = value)
                     AntiPeepConfig.KEY_DEBUG_LOG -> cfg.copy(debugLog = value)
                     else -> cfg
@@ -261,6 +266,13 @@ object XposedServiceManager {
         updateOptimisticAndPersist(
             transform = { it.copy(multiFaceStrategy = strategy) },
             persist = { putString(AntiPeepConfig.KEY_MULTI_FACE_STRATEGY, strategy.wireValue) },
+        )
+    }
+
+    fun updateLockscreenRevealMode(mode: LockscreenRevealMode) {
+        updateOptimisticAndPersist(
+            transform = { it.copy(lockscreenRevealMode = mode) },
+            persist = { putString(AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_MODE, mode.wireValue) },
         )
     }
 
@@ -328,6 +340,8 @@ object XposedServiceManager {
                 putBoolean(AntiPeepConfig.KEY_HEADS_UP_ENABLED, AntiPeepConfig.DEFAULT_HEADS_UP_ENABLED)
                 putBoolean(AntiPeepConfig.KEY_HEADS_CALL_ENABLED, AntiPeepConfig.DEFAULT_HEADS_CALL_ENABLED)
                 putBoolean(AntiPeepConfig.KEY_BROWSER_ENABLED, AntiPeepConfig.DEFAULT_BROWSER_ENABLED)
+                putBoolean(AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_ENABLED, AntiPeepConfig.DEFAULT_LOCKSCREEN_REVEAL_ENABLED)
+                putString(AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_MODE, LockscreenRevealMode.ONCE_UNTIL_SCREEN_OFF.wireValue)
                 putInt(AntiPeepConfig.KEY_RECHECK_INTERVAL_MS, AntiPeepConfig.DEFAULT_RECHECK_INTERVAL_MS)
                 putInt(AntiPeepConfig.KEY_BACKOFF_MAX_MS, AntiPeepConfig.DEFAULT_BACKOFF_MAX_MS)
                 putInt(AntiPeepConfig.KEY_HIDE_GRACE_MS, AntiPeepConfig.DEFAULT_HIDE_GRACE_MS)
@@ -468,6 +482,11 @@ object XposedServiceManager {
         }.getOrDefault(false)
 
         val (frontFaceSupported, frontMaxFaces) = probeFrontCameraFaceDetect(context)
+        val systemFaceUnlock = runCatching {
+            context?.let {
+                Settings.Secure.getInt(it.contentResolver, "face_unlock_keyguard_enabled", 0) != 0
+            } ?: false
+        }.getOrDefault(false)
 
         return DeviceDiagnostics(
             model = Build.MODEL.orEmpty(),
@@ -478,6 +497,7 @@ object XposedServiceManager {
             nativeAonHalDeclared = halDeclared,
             frontCameraFaceDetectSupported = frontFaceSupported,
             frontCameraMaxFaceCount = frontMaxFaces,
+            systemFaceUnlockEnabled = systemFaceUnlock,
         )
     }
 

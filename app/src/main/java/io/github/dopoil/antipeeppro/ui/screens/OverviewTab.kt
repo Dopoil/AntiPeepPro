@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.ScreenLockPortrait
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.dopoil.antipeeppro.config.AntiPeepConfig
 import io.github.dopoil.antipeeppro.config.AppFilterMode
+import io.github.dopoil.antipeeppro.config.LockscreenRevealMode
 import io.github.dopoil.antipeeppro.config.TargetScope
 import io.github.dopoil.antipeeppro.ui.ServiceUiState
 import io.github.dopoil.antipeeppro.ui.XposedServiceManager
@@ -121,7 +123,7 @@ fun OverviewTab(
 
             SectionCard(
                 title = "防护场景开关",
-                subtitle = "开关修改后即时生效，无需重启应用；请确保系统隐私设置中的防偷窥总开关同样处于开启状态",
+                subtitle = "开关修改后即时生效；前 3 项需确保系统防偷窥开关同步开启，第 4 项由本模块独立控制",
                 icon = Icons.Rounded.Security,
                 trailing = {
                     TextButton(onClick = onJumpToStrategy) {
@@ -172,6 +174,29 @@ fun OverviewTab(
                     enabled = sceneEnabled,
                     onCheckedChange = {
                         XposedServiceManager.updateBool(AntiPeepConfig.KEY_BROWSER_ENABLED, it)
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                SettingSwitchRow(
+                    title = "锁屏注视展开通知详情",
+                    subtitle = when {
+                        uiState.diagnostics.systemFaceUnlockEnabled ->
+                            "检测到已开启系统面部解锁，将自动避让防冲突；如需使用请关闭系统面部解锁并保留面部数据"
+                        cfg.lockscreenRevealEnabled && cfg.lockscreenRevealMode == LockscreenRevealMode.CONTINUOUS_GUARD ->
+                            "持续防偷窥模式 · 锁屏仅展开通知且绝不解锁，移开视线或旁人凑近自动重新隐藏"
+                        cfg.lockscreenRevealEnabled ->
+                            "省电单次模式 · 锁屏看一眼展开受保护通知且绝不解锁，展开后立即关前摄"
+                        else ->
+                            "不开系统面部解锁，仅在锁屏注视时展开受保护通知详情（手机保持锁定、联动黑白名单）"
+                    },
+                    icon = Icons.Rounded.ScreenLockPortrait,
+                    checked = cfg.lockscreenRevealEnabled,
+                    enabled = sceneEnabled,
+                    onCheckedChange = {
+                        XposedServiceManager.updateBool(AntiPeepConfig.KEY_LOCKSCREEN_REVEAL_ENABLED, it)
                     },
                 )
             }
